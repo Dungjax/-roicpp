@@ -25,3 +25,7 @@ toolchain-builder/out/
 toolchain-builder/work/
 __pycache__/
 *.pyc
+*.jks
+*.keystore
+*.p12
+*.pfx
