@@ -10,6 +10,13 @@ import com.dungjax.roicpp.build.DiagnosticSeverity
 import com.dungjax.roicpp.core.data.EditorThemeId
 import com.dungjax.roicpp.core.data.IdePreferencesRepository
 import com.dungjax.roicpp.core.data.IdeSettings
+import com.dungjax.roicpp.debugger.BreakpointSpec
+import com.dungjax.roicpp.debugger.DebugIoMode
+import com.dungjax.roicpp.debugger.DebugSessionState
+import com.dungjax.roicpp.debugger.DebugStackFrame
+import com.dungjax.roicpp.debugger.DebugVariable
+import com.dungjax.roicpp.debugger.LldbDapClient
+import com.dungjax.roicpp.editor.EditorBreakpointMarker
 import com.dungjax.roicpp.editor.EditorCompletionCandidate
 import com.dungjax.roicpp.editor.EditorDiagnosticMarker
 import com.dungjax.roicpp.editor.EditorJumpRequest
@@ -35,6 +42,7 @@ import com.dungjax.roicpp.toolchain.ToolchainManager
 import com.dungjax.roicpp.toolchain.ToolchainPackageSpec
 import com.dungjax.roicpp.toolchain.ToolchainStatus
 import com.dungjax.roicpp.workspace.BuildTargetParser
+import com.dungjax.roicpp.workspace.CppBuildType
 import com.dungjax.roicpp.workspace.FileNode
 import com.dungjax.roicpp.workspace.ProjectConfigStore
 import com.dungjax.roicpp.workspace.ProjectTemplate
@@ -74,7 +82,8 @@ enum class BottomDockTab(val title: String) {
     TERMINAL("Terminal"),
     BUILD("Build Output"),
     PROBLEMS("Problems"),
-    JUDGE("Judge")
+    JUDGE("Judge"),
+    DEBUG("Debug")
 }
 
 data class OpenEditorTab(
@@ -127,6 +136,8 @@ data class IdeUiState(
     val judgeSummary: JudgeSuiteSummary? = null,
     val isJudging: Boolean = false,
     val activeTestResultDetail: TestCaseResult? = null,
+    val breakpointsByFile: Map<String, List<BreakpointSpec>> = emptyMap(),
+    val debugIoMode: DebugIoMode = DebugIoMode.InteractivePty,
     val statusMessage: String = "Ready"
 ) {
     val activeTab: OpenEditorTab?
@@ -145,6 +156,7 @@ class IdeViewModel @Inject constructor(
     private val clangFormatRunner: ClangFormatRunner,
     private val testCaseRepository: TestCaseRepository,
     private val testJudgeEngine: TestJudgeEngine,
+    private val dapClient: LldbDapClient,
     private val preferences: IdePreferencesRepository
 ) : ViewModel() {
 
@@ -169,10 +181,56 @@ class IdeViewModel @Inject constructor(
     val lspDiagnosticsByFile: StateFlow<Map<String, List<LspDiagnostic>>> =
         lspClient.diagnosticsByFile
 
+    val debugSessionState: StateFlow<DebugSessionState> = dapClient.sessionState
+
     private var lspDidChangeJob: Job? = null
 
     init {
+        attachDebuggerCallbacks()
         initializeWorkspace()
+    }
+
+    private fun attachDebuggerCallbacks() {
+        dapClient.attachHostCallbacks(
+            onRunInTerminal = { req ->
+                terminalManager.startCustomCommandInRunTab(
+                    commandArgs = req.commandArgs,
+                    workingDir = req.workingDir,
+                    extraEnv = req.env
+                )
+            },
+            onOutput = { _, text ->
+                terminalManager.appendExternalOutput(TerminalTabKind.RUN, text)
+            },
+            onBreakpointVerified = { filePath, line, verified ->
+                _uiState.update { state ->
+                    val list = state.breakpointsByFile[filePath].orEmpty()
+                    val updated = list.map { bp ->
+                        if (bp.line == line) bp.copy(verified = verified) else bp
+                    }
+                    state.copy(breakpointsByFile = state.breakpointsByFile + (filePath to updated))
+                }
+            }
+        )
+        viewModelScope.launch {
+            var lastJumpKey: String? = null
+            dapClient.sessionState.collect { dbg ->
+                val path = dbg.activeFilePath
+                val line = dbg.activeLine
+                if (path != null && line != null) {
+                    val key = "$path:$line:${dbg.activeFrameId}"
+                    if (key != lastJumpKey) {
+                        lastJumpKey = key
+                        val targetFile = File(path)
+                        if (targetFile.exists()) {
+                            openFile(targetFile, jumpLine = line, jumpColumn = 1)
+                        }
+                    }
+                } else {
+                    lastJumpKey = null
+                }
+            }
+        }
     }
 
     private fun initializeWorkspace() {
@@ -985,6 +1043,139 @@ class IdeViewModel @Inject constructor(
         _uiState.update { it.copy(activeTestResultDetail = null) }
     }
 
+    // --- Visual Debugger (lldb-dap) ---
+
+    fun startDebugging() {
+        val root = _uiState.value.projectRoot ?: return
+        if (_uiState.value.isBuilding) return
+
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            IdeRuntimeService.start(appContext, "Debugging ${root.name}...")
+            _uiState.update {
+                it.copy(
+                    isBuilding = true,
+                    bottomDockVisible = true,
+                    activeBottomTab = BottomDockTab.DEBUG,
+                    statusMessage = "Building Debug target (-g -O0)..."
+                )
+            }
+
+            // Always force Debug symbols (-g -O0) for lldb-dap sessions
+            val debugConfig = ProjectConfigStore.load(root).copy(buildType = CppBuildType.Debug)
+            val buildResult = buildEngine.build(
+                projectRoot = root,
+                activeSourceFile = _uiState.value.activeTab?.file,
+                config = debugConfig
+            )
+
+            val outputBinary = buildResult.outputBinary
+            if (!buildResult.success || outputBinary == null) {
+                _uiState.update {
+                    it.copy(
+                        isBuilding = false,
+                        buildLog = buildResult.buildLog,
+                        diagnostics = buildResult.diagnostics,
+                        activeBottomTab = if (buildResult.diagnostics.isNotEmpty()) BottomDockTab.PROBLEMS else BottomDockTab.BUILD,
+                        statusMessage = "Debug build failed"
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    isBuilding = false,
+                    buildLog = buildResult.buildLog,
+                    diagnostics = buildResult.diagnostics,
+                    activeBottomTab = BottomDockTab.DEBUG,
+                    statusMessage = "Starting lldb-dap..."
+                )
+            }
+
+            val watchExprs = dapClient.sessionState.value.watchEntries.map { it.expression }
+            val started = dapClient.startDebugSession(
+                programBinary = outputBinary,
+                workingDir = root,
+                programArgs = debugConfig.runArgs,
+                extraEnv = debugConfig.env,
+                breakpoints = _uiState.value.breakpointsByFile,
+                watchExpressions = watchExprs,
+                ioMode = _uiState.value.debugIoMode
+            )
+            _uiState.update {
+                it.copy(statusMessage = if (started) "Debugger active" else (dapClient.sessionState.value.errorMessage ?: "Debugger failed"))
+            }
+        }
+    }
+
+    fun debugContinue() = dapClient.continueExecution()
+    fun debugPause() = dapClient.pauseExecution()
+    fun debugStepOver() = dapClient.stepOver()
+    fun debugStepIn() = dapClient.stepIn()
+    fun debugStepOut() = dapClient.stepOut()
+    fun debugStop() {
+        dapClient.stopSession()
+        _uiState.update { it.copy(statusMessage = "Debugger stopped") }
+    }
+
+    fun debugSelectFrame(frame: DebugStackFrame) = dapClient.selectStackFrame(frame)
+    fun debugToggleVariable(variable: DebugVariable) = dapClient.toggleVariableExpanded(variable)
+    fun debugAddWatch(expr: String) = dapClient.addWatchExpression(expr)
+    fun debugRemoveWatch(expr: String) = dapClient.removeWatchExpression(expr)
+    fun debugEvaluateConsole(expr: String) = dapClient.evaluateInConsole(expr)
+
+    fun selectDebugIoMode(mode: DebugIoMode) {
+        _uiState.update { it.copy(debugIoMode = mode) }
+    }
+
+    fun toggleBreakpoint(file: File, line1Based: Int) {
+        val path = file.absolutePath
+        val existingList = _uiState.value.breakpointsByFile[path].orEmpty()
+        val existing = existingList.firstOrNull { it.line == line1Based }
+        val updatedList = if (existing != null) {
+            existingList.filterNot { it.line == line1Based }
+        } else {
+            (existingList + BreakpointSpec(filePath = path, line = line1Based)).sortedBy { it.line }
+        }
+        updateBreakpointsForFile(path, updatedList)
+    }
+
+    fun toggleBreakpointEnabled(bp: BreakpointSpec) {
+        val list = _uiState.value.breakpointsByFile[bp.filePath].orEmpty()
+        val updated = list.map {
+            if (it.line == bp.line) it.copy(enabled = !it.enabled) else it
+        }
+        updateBreakpointsForFile(bp.filePath, updated)
+    }
+
+    fun updateBreakpointCondition(bp: BreakpointSpec, condition: String) {
+        val list = _uiState.value.breakpointsByFile[bp.filePath].orEmpty()
+        val updated = list.map {
+            if (it.line == bp.line) it.copy(condition = condition.trim()) else it
+        }
+        updateBreakpointsForFile(bp.filePath, updated)
+    }
+
+    fun deleteBreakpoint(bp: BreakpointSpec) {
+        val list = _uiState.value.breakpointsByFile[bp.filePath].orEmpty()
+        updateBreakpointsForFile(bp.filePath, list.filterNot { it.line == bp.line })
+    }
+
+    private fun updateBreakpointsForFile(filePath: String, updated: List<BreakpointSpec>) {
+        _uiState.update { state ->
+            val map = if (updated.isEmpty()) {
+                state.breakpointsByFile - filePath
+            } else {
+                state.breakpointsByFile + (filePath to updated)
+            }
+            state.copy(breakpointsByFile = map)
+        }
+        viewModelScope.launch {
+            dapClient.syncBreakpoints(filePath, updated)
+        }
+    }
+
     // --- Terminal & Bottom Dock ---
 
     fun toggleBottomDock() {
@@ -1119,4 +1310,10 @@ fun LspDiagnostic.toCompilerDiagnostic(): CompilerDiagnostic = CompilerDiagnosti
         else -> DiagnosticSeverity.NOTE
     },
     message = "[clangd] $message"
+)
+
+fun BreakpointSpec.toEditorMarker(): EditorBreakpointMarker = EditorBreakpointMarker(
+    line1Based = line,
+    isConditional = isConditional,
+    enabled = enabled
 )

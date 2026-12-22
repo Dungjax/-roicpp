@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -82,6 +83,7 @@ import com.dungjax.roicpp.build.CompilerDiagnostic
 import com.dungjax.roicpp.build.DiagnosticSeverity
 import com.dungjax.roicpp.core.data.EditorThemeId
 import com.dungjax.roicpp.core.data.IdeSettings
+import com.dungjax.roicpp.debugger.DebuggerPanel
 import com.dungjax.roicpp.editor.CppCodeEditor
 import com.dungjax.roicpp.editor.CppEditorController
 import com.dungjax.roicpp.editor.CppEditorTheme
@@ -113,6 +115,7 @@ fun IdeScreen(
     val installState by viewModel.toolchainInstallState.collectAsStateWithLifecycle()
     val lspServerState by viewModel.lspServerState.collectAsStateWithLifecycle()
     val lspDiagnosticsByFile by viewModel.lspDiagnosticsByFile.collectAsStateWithLifecycle()
+    val debugState by viewModel.debugSessionState.collectAsStateWithLifecycle()
 
     val mergedProblems = remember(uiState.diagnostics, lspDiagnosticsByFile) {
         val lspList = lspDiagnosticsByFile.values.flatten().map { it.toCompilerDiagnostic() }
@@ -312,6 +315,16 @@ fun IdeScreen(
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
+                        IconButton(
+                            onClick = viewModel::startDebugging,
+                            enabled = !uiState.isBuilding
+                        ) {
+                            Icon(
+                                Icons.Default.BugReport,
+                                contentDescription = "Debug (lldb-dap)",
+                                tint = Color(0xFFE5C07B)
+                            )
+                        }
                         IconButton(onClick = viewModel::toggleBottomDock) {
                             Icon(Icons.Default.Terminal, contentDescription = "Toggle Bottom Panel")
                         }
@@ -381,6 +394,14 @@ fun IdeScreen(
                                         .orEmpty()
                                         .map { it.toEditorMarker() }
                                 }
+                                val activeBreakpoints = remember(activeTab.file.absolutePath, uiState.breakpointsByFile) {
+                                    uiState.breakpointsByFile[activeTab.file.absolutePath]
+                                        .orEmpty()
+                                        .map { it.toEditorMarker() }
+                                }
+                                val activeDebugLine = if (debugState.activeFilePath == activeTab.file.absolutePath) {
+                                    debugState.activeLine
+                                } else null
                                 CppCodeEditor(
                                     file = activeTab.file,
                                     content = activeTab.content,
@@ -388,9 +409,12 @@ fun IdeScreen(
                                     fontSizeSp = settings.fontSizeSp,
                                     wordWrap = settings.wordWrap,
                                     diagnostics = activeMarkers,
+                                    breakpoints = activeBreakpoints,
+                                    debugActiveLine1Based = activeDebugLine,
                                     jumpRequest = uiState.jumpRequest,
                                     controller = editorController,
                                     lspCompletionProvider = viewModel::fetchLspCompletionsBlocking,
+                                    onToggleBreakpoint = viewModel::toggleBreakpoint,
                                     onContentChanged = { updated ->
                                         viewModel.onEditorContentChanged(activeTab.file.absolutePath, updated)
                                     },
@@ -459,6 +483,11 @@ fun IdeScreen(
                             onGoToDefinition = {
                                 val pos = editorController.currentCursor()
                                 viewModel.requestGoToDefinitionAt(pos.line0Based, pos.col0Based)
+                            },
+                            onToggleBreakpoint = {
+                                val activeFile = uiState.activeTab?.file ?: return@SymbolInputBar
+                                val line1 = editorController.currentCursor().line0Based + 1
+                                viewModel.toggleBreakpoint(activeFile, line1)
                             }
                         )
 
@@ -527,6 +556,35 @@ fun IdeScreen(
                                             onSaveConfig = viewModel::saveJudgeConfig,
                                             onShowDetail = viewModel::showTestResultDetail,
                                             onDismissDetail = viewModel::dismissTestResultDetail,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    BottomDockTab.DEBUG -> {
+                                        DebuggerPanel(
+                                            state = debugState,
+                                            breakpointsByFile = uiState.breakpointsByFile,
+                                            ioMode = uiState.debugIoMode,
+                                            availableTestCases = uiState.testCases,
+                                            onStartDebug = viewModel::startDebugging,
+                                            onContinue = viewModel::debugContinue,
+                                            onPause = viewModel::debugPause,
+                                            onStepOver = viewModel::debugStepOver,
+                                            onStepIn = viewModel::debugStepIn,
+                                            onStepOut = viewModel::debugStepOut,
+                                            onStop = viewModel::debugStop,
+                                            onSelectIoMode = viewModel::selectDebugIoMode,
+                                            onSelectFrame = viewModel::debugSelectFrame,
+                                            onToggleVariable = viewModel::debugToggleVariable,
+                                            onAddWatch = viewModel::debugAddWatch,
+                                            onRemoveWatch = viewModel::debugRemoveWatch,
+                                            onToggleBreakpointEnabled = viewModel::toggleBreakpointEnabled,
+                                            onEditBreakpointCondition = viewModel::updateBreakpointCondition,
+                                            onDeleteBreakpoint = viewModel::deleteBreakpoint,
+                                            onJumpToLocation = { filePath, line ->
+                                                viewModel.openFile(File(filePath), jumpLine = line, jumpColumn = 1)
+                                            },
+                                            onEvaluateConsole = viewModel::debugEvaluateConsole,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }

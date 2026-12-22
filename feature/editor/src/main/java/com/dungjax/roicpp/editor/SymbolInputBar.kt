@@ -55,6 +55,7 @@ fun SymbolInputBar(
     onFormatCode: (() -> Unit)? = null,
     onHoverInfo: (() -> Unit)? = null,
     onGoToDefinition: (() -> Unit)? = null,
+    onToggleBreakpoint: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -77,6 +78,16 @@ fun SymbolInputBar(
             }
             IconButton(onClick = onRedo) {
                 Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+            }
+            if (onToggleBreakpoint != null) {
+                TextButton(onClick = onToggleBreakpoint) {
+                    Text(
+                        text = "● BP",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color(0xFFE06C75)
+                    )
+                }
             }
             if (onFormatCode != null) {
                 IconButton(onClick = onFormatCode) {

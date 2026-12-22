@@ -69,6 +69,28 @@ class TerminalSessionManager @Inject constructor(
         )
     }
 
+    fun startCustomCommandInRunTab(
+        commandArgs: List<String>,
+        workingDir: File,
+        extraEnv: Map<String, String> = emptyMap()
+    ) {
+        val cmd = commandArgs.firstOrNull() ?: return
+        startSession(
+            kind = TerminalTabKind.RUN,
+            command = cmd,
+            workingDir = workingDir,
+            argv = commandArgs,
+            extraEnv = extraEnv,
+            banner = "[Debug PTY] ${commandArgs.joinToString(" ")}\n"
+        )
+    }
+
+    fun appendExternalOutput(kind: TerminalTabKind, chunk: String) {
+        val buffer = buffers[kind] ?: return
+        buffer.append(chunk)
+        updateSession(kind) { it.copy(output = buffer.snapshotText()) }
+    }
+
     fun startInteractiveShell(workingDir: File) {
         if (processes[TerminalTabKind.SHELL] != null &&
             _sessions.value[TerminalTabKind.SHELL]?.isRunning == true
