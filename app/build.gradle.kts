@@ -6,6 +6,19 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// A stable signing key can be supplied by local builds and GitHub Actions.
+// When these variables are absent, local debug builds use Android's default debug key.
+val signingStoreFilePath = System.getenv("ANDROID_SIGNING_STORE_FILE")
+val signingStorePassword = System.getenv("ANDROID_SIGNING_STORE_PASSWORD")
+val signingKeyAlias = System.getenv("ANDROID_SIGNING_KEY_ALIAS")
+val signingKeyPassword = System.getenv("ANDROID_SIGNING_KEY_PASSWORD")
+val hasStableSigningConfig = listOf(
+    signingStoreFilePath,
+    signingStorePassword,
+    signingKeyAlias,
+    signingKeyPassword
+).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.dungjax.roicpp"
     compileSdk = 35
@@ -19,6 +32,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasStableSigningConfig) {
+            create("stable") {
+                storeFile = file(requireNotNull(signingStoreFilePath))
+                storePassword = requireNotNull(signingStorePassword)
+                keyAlias = requireNotNull(signingKeyAlias)
+                keyPassword = requireNotNull(signingKeyPassword)
+            }
         }
     }
 
@@ -40,6 +64,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // CI and local builds use the same signature whenever the stable key is supplied.
+            if (hasStableSigningConfig) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
