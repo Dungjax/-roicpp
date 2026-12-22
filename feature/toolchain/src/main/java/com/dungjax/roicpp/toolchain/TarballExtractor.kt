@@ -136,14 +136,77 @@ object TarballExtractor {
     }
 
     private fun openDecompressedStream(file: File): InputStream {
-        val lower = file.name.lowercase()
         val buffered = BufferedInputStream(FileInputStream(file), 64 * 1024)
+        buffered.mark(512)
+        val header = ByteArray(264)
+        var totalRead = 0
+        while (totalRead < header.size) {
+            val n = buffered.read(header, totalRead, header.size - totalRead)
+            if (n <= 0) break
+            totalRead += n
+        }
+        buffered.reset()
+
+        val format = detectArchiveFormat(header, totalRead, file.name)
+        return when (format) {
+            ArchiveFormat.ZSTD -> ZstdInputStream(buffered)
+            ArchiveFormat.XZ -> XZInputStream(buffered)
+            ArchiveFormat.GZIP -> GZIPInputStream(buffered)
+            ArchiveFormat.TAR -> buffered
+            ArchiveFormat.UNKNOWN -> throw IllegalArgumentException(
+                "Unsupported archive format: ${file.name} (expected .tar.zst, .tar.xz, .tar.gz, or .tar)"
+            )
+        }
+    }
+
+    internal enum class ArchiveFormat { ZSTD, XZ, GZIP, TAR, UNKNOWN }
+
+    internal fun detectArchiveFormat(header: ByteArray, length: Int, fileName: String): ArchiveFormat {
+        // Zstandard frame magic: 0x28 0xB5 0x2F 0xFD
+        if (length >= 4 &&
+            header[0] == 0x28.toByte() &&
+            header[1] == 0xB5.toByte() &&
+            header[2] == 0x2F.toByte() &&
+            header[3] == 0xFD.toByte()
+        ) {
+            return ArchiveFormat.ZSTD
+        }
+        // XZ magic: 0xFD '7' 'z' 'X' 'Z' 0x00
+        if (length >= 6 &&
+            header[0] == 0xFD.toByte() &&
+            header[1] == 0x37.toByte() &&
+            header[2] == 0x7A.toByte() &&
+            header[3] == 0x58.toByte() &&
+            header[4] == 0x5A.toByte() &&
+            header[5] == 0x00.toByte()
+        ) {
+            return ArchiveFormat.XZ
+        }
+        // GZIP magic: 0x1F 0x8B
+        if (length >= 2 &&
+            header[0] == 0x1F.toByte() &&
+            header[1] == 0x8B.toByte()
+        ) {
+            return ArchiveFormat.GZIP
+        }
+        // POSIX/GNU tar "ustar" magic at offset 257
+        if (length >= 262 &&
+            header[257] == 'u'.code.toByte() &&
+            header[258] == 's'.code.toByte() &&
+            header[259] == 't'.code.toByte() &&
+            header[260] == 'a'.code.toByte() &&
+            header[261] == 'r'.code.toByte()
+        ) {
+            return ArchiveFormat.TAR
+        }
+
+        val lower = fileName.lowercase()
         return when {
-            lower.endsWith(".tar.zst") || lower.endsWith(".tzst") -> ZstdInputStream(buffered)
-            lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> XZInputStream(buffered)
-            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> GZIPInputStream(buffered)
-            lower.endsWith(".tar") -> buffered
-            else -> throw IllegalArgumentException("Unsupported archive format: ${file.name}")
+            lower.endsWith(".tar.zst") || lower.endsWith(".tzst") || lower.endsWith(".zst") -> ArchiveFormat.ZSTD
+            lower.endsWith(".tar.xz") || lower.endsWith(".txz") || lower.endsWith(".xz") -> ArchiveFormat.XZ
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".gz") -> ArchiveFormat.GZIP
+            lower.endsWith(".tar") -> ArchiveFormat.TAR
+            else -> ArchiveFormat.UNKNOWN
         }
     }
 }

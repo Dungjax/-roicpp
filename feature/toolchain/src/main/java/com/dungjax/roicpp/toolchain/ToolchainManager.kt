@@ -2,6 +2,7 @@ package com.dungjax.roicpp.toolchain
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.dungjax.roicpp.core.common.HashUtils
 import com.dungjax.roicpp.core.common.IoDispatcher
 import com.dungjax.roicpp.core.data.InstalledPackageDao
@@ -151,10 +152,13 @@ class ToolchainManager @Inject constructor(
     ): Result<ToolchainStatus> = withContext(ioDispatcher) {
         runCatching {
             paths.ensureBaseDirectories()
-            val safeName = displayName.ifBlank { "offline-toolchain.tar.zst" }
-            val tempArchive = File(paths.tmpDir, "import-${System.currentTimeMillis()}-$safeName")
+            val resolvedName = resolveDisplayName(sourceUri)
+                ?.takeIf { it.isNotBlank() }
+                ?: displayName.ifBlank { "offline-toolchain.tar.zst" }
+            val safeFileName = resolvedName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val tempArchive = File(paths.tmpDir, "import-${System.currentTimeMillis()}-$safeFileName")
             try {
-                _installState.value = ToolchainInstallState.Downloading(safeName, 0L, -1L)
+                _installState.value = ToolchainInstallState.Downloading(resolvedName, 0L, -1L)
                 context.contentResolver.openInputStream(sourceUri)?.use { input ->
                     FileOutputStream(tempArchive).use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -164,14 +168,14 @@ class ToolchainManager @Inject constructor(
                             if (read > 0) {
                                 output.write(buffer, 0, read)
                                 copied += read
-                                _installState.value = ToolchainInstallState.Downloading(safeName, copied, -1L)
+                                _installState.value = ToolchainInstallState.Downloading(resolvedName, copied, -1L)
                             }
                             read = input.read(buffer)
                         }
                     }
                 } ?: throw IOException("Unable to read selected archive URI")
 
-                _installState.value = ToolchainInstallState.Verifying(safeName)
+                _installState.value = ToolchainInstallState.Verifying(resolvedName)
                 val sha = HashUtils.sha256Hex(tempArchive)
 
                 val extracted = TarballExtractor.extract(
@@ -179,20 +183,20 @@ class ToolchainManager @Inject constructor(
                     destinationDir = paths.prefixDir
                 ) { progress ->
                     _installState.value = ToolchainInstallState.Extracting(
-                        packageName = safeName,
+                        packageName = resolvedName,
                         entriesExtracted = progress.entriesExtracted,
                         currentEntry = progress.currentEntry
                     )
                 }
 
                 if (extracted == 0) {
-                    throw IOException("Archive '$safeName' contained no files.")
+                    throw IOException("Archive '$resolvedName' contained no files.")
                 }
 
                 installedPackageDao.upsert(
                     InstalledPackageEntity(
                         id = "offline-${sha.take(8)}",
-                        name = safeName,
+                        name = resolvedName,
                         version = "local",
                         sha256 = sha,
                         installedAtEpochMs = System.currentTimeMillis()
@@ -201,7 +205,7 @@ class ToolchainManager @Inject constructor(
 
                 val status = inspectStatus()
                 _installState.value = ToolchainInstallState.Completed(
-                    "Imported $safeName ($extracted files)"
+                    "Imported $resolvedName ($extracted files)"
                 )
                 status
             } finally {
@@ -211,6 +215,17 @@ class ToolchainManager @Inject constructor(
             _installState.value = ToolchainInstallState.Failed(err.message ?: "Offline import failed")
         }
     }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
 
     fun resetInstallState() {
         _installState.value = ToolchainInstallState.Idle

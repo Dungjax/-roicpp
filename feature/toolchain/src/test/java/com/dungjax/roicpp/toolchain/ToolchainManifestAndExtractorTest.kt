@@ -156,4 +156,48 @@ class ToolchainManifestAndExtractorTest {
         )
         assertThat(ToolchainPackageVerifier.ensureClangConfigs(prefixDir)).isEqualTo(0)
     }
+
+    @Test
+    fun extractsExtensionlessGzipAndZstdArchivesByMagicBytes() {
+        val payload = "hello sdl3\n".toByteArray()
+
+        // Simulate Android SAF MediaStore URI name without .tar.gz extension
+        val gzArchive = File(tempFolder.root, "import-1797977758883-msf1000001937")
+        FileOutputStream(gzArchive).use { fos ->
+            java.util.zip.GZIPOutputStream(fos).use { gz ->
+                TarArchiveOutputStream(gz).use { tar ->
+                    val entry = TarArchiveEntry("include/SDL3/SDL.h").apply {
+                        size = payload.size.toLong()
+                    }
+                    tar.putArchiveEntry(entry)
+                    tar.write(payload)
+                    tar.closeArchiveEntry()
+                }
+            }
+        }
+        val destGz = tempFolder.newFolder("gz-usr")
+        val gzCount = TarballExtractor.extract(gzArchive, destGz)
+        assertThat(gzCount).isEqualTo(1)
+        assertThat(File(destGz, "include/SDL3/SDL.h").readText()).isEqualTo("hello sdl3\n")
+
+        // Also test extensionless .tar.zst
+        val zstArchive = File(tempFolder.root, "import-1797977758883-msf2000001937")
+        FileOutputStream(zstArchive).use { fos ->
+            ZstdOutputStream(fos).use { zstd ->
+                TarArchiveOutputStream(zstd).use { tar ->
+                    val entry = TarArchiveEntry("bin/tool").apply {
+                        size = payload.size.toLong()
+                        mode = 0b111_101_101
+                    }
+                    tar.putArchiveEntry(entry)
+                    tar.write(payload)
+                    tar.closeArchiveEntry()
+                }
+            }
+        }
+        val destZst = tempFolder.newFolder("zst-usr")
+        val zstCount = TarballExtractor.extract(zstArchive, destZst)
+        assertThat(zstCount).isEqualTo(1)
+        assertThat(File(destZst, "bin/tool").canExecute()).isTrue()
+    }
 }
