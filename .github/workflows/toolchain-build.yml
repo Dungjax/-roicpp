@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g., toolchain-v1.0.1)'
+        description: 'Release tag (e.g., toolchain-v1.0.2)'
         required: true
-        default: 'toolchain-v1.0.1'
+        default: 'toolchain-v1.0.2'
       packages:
         description: 'Comma-separated packages to build (core-clang,cmake-ninja,git,lldb-dap,clangd)'
         required: true

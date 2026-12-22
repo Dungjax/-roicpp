@@ -135,4 +135,25 @@ class ToolchainManifestAndExtractorTest {
         val missing = ToolchainPackageVerifier.missingExecutables("core-clang", dest)
         assertThat(missing).isEmpty()
     }
+
+    @Test
+    fun ensureClangConfigsRepairsSysrootEndingWithUsr() {
+        val filesDir = tempFolder.newFolder("files")
+        val prefixDir = File(filesDir, "usr")
+        val binDir = File(prefixDir, "bin").apply { mkdirs() }
+        File(binDir, "clang++").apply {
+            writeText("#!/bin/sh\n")
+            setExecutable(true, false)
+        }
+        val clangppCfg = File(binDir, "clang++.cfg").apply {
+            writeText("--sysroot=${prefixDir.absolutePath}\n-B${binDir.absolutePath}\n")
+        }
+
+        val repaired = ToolchainPackageVerifier.ensureClangConfigs(prefixDir)
+        assertThat(repaired).isGreaterThan(0)
+        assertThat(clangppCfg.readText()).isEqualTo(
+            "--sysroot=${filesDir.absolutePath}\n-B${binDir.absolutePath}\n"
+        )
+        assertThat(ToolchainPackageVerifier.ensureClangConfigs(prefixDir)).isEqualTo(0)
+    }
 }

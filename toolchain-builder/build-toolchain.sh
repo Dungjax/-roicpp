@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROICPP_PREFIX="${ROICPP_PREFIX:-/data/data/com.dungjax.roicpp/files/usr}"
 ROICPP_ABI="${ROICPP_ABI:-arm64-v8a}"
-ROICPP_RELEASE_TAG="${ROICPP_RELEASE_TAG:-toolchain-v1.0.1}"
+ROICPP_RELEASE_TAG="${ROICPP_RELEASE_TAG:-toolchain-v1.0.2}"
 ROICPP_GITHUB_REPO="${ROICPP_GITHUB_REPO:-Dungjax/-roicpp}"
 ROICPP_PACKAGES="${ROICPP_PACKAGES:-core-clang,cmake-ninja,git,lldb-dap}"
 ROICPP_SKIP_FETCH="${ROICPP_SKIP_FETCH:-0}"

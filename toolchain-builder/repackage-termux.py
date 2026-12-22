@@ -409,8 +409,11 @@ def patch_elf_rpaths(stage_dir: Path, roicpp_prefix: str) -> int:
 def write_clang_configs(stage_dir: Path, roicpp_prefix: str) -> None:
     bin_dir = stage_dir / "bin"
     prefix = roicpp_prefix.rstrip("/")
+    # Clang appends /usr/include/c++/v1, /usr/include, and /usr/lib relative to --sysroot.
+    # Because ROICPP_PREFIX already ends with /usr, --sysroot must be its parent directory.
+    sysroot = os.path.dirname(prefix)
     cfg_body = (
-        f"--sysroot={prefix}\n"
+        f"--sysroot={sysroot}\n"
         f"-B{prefix}/bin\n"
     )
     for name in [
@@ -446,7 +449,7 @@ def normalize_permissions(stage_dir: Path) -> None:
                 fp.chmod(0o644)
 
 
-def audit_stage(pkg_id: str, spec: dict, stage_dir: Path) -> None:
+def audit_stage(pkg_id: str, spec: dict, stage_dir: Path, roicpp_prefix: str = "") -> None:
     errors: list[str] = []
 
     for req in spec["required_bins"]:
@@ -457,6 +460,36 @@ def audit_stage(pkg_id: str, spec: dict, stage_dir: Path) -> None:
             errors.append(f"Required binary is not a file/symlink: {req}")
         elif p.resolve().stat().st_size == 0:
             errors.append(f"Required binary is empty: {req}")
+
+    if spec.get("write_clang_cfg"):
+        for req_hdr in [
+            "include/c++/v1/iostream",
+            "include/stdio.h",
+            "include/aarch64-linux-android/asm/types.h",
+            "lib/crtbegin_dynamic.o",
+            "lib/crtend_android.o",
+            "lib/libc++_shared.so",
+            "lib/libunwind.a",
+        ]:
+            if not (stage_dir / req_hdr).exists():
+                errors.append(f"Missing required sysroot file: {req_hdr}")
+
+        cfg_path = stage_dir / "bin" / "clang++.cfg"
+        if not cfg_path.exists():
+            errors.append("Missing bin/clang++.cfg")
+        else:
+            cfg_text = cfg_path.read_text(encoding="utf-8")
+            m = re.search(r"^--sysroot=(.+)$", cfg_text, flags=re.MULTILINE)
+            if not m:
+                errors.append("bin/clang++.cfg is missing --sysroot=")
+            else:
+                cfg_sysroot = m.group(1).strip().rstrip("/")
+                prefix_clean = roicpp_prefix.rstrip("/")
+                if prefix_clean and cfg_sysroot == prefix_clean:
+                    errors.append(
+                        f"bin/clang++.cfg --sysroot={cfg_sysroot} must be parent of PREFIX "
+                        f"(would look for {cfg_sysroot}/usr/include/c++/v1/iostream)"
+                    )
 
     # Collect all provided .so names in stage/lib
     provided_libs: set[str] = set()
@@ -582,7 +615,7 @@ def stage_package(
         f"{rewritten_texts} text files, {patched_elfs} ELF RUNPATHs"
     )
 
-    audit_stage(pkg_id, spec, stage_dir)
+    audit_stage(pkg_id, spec, stage_dir, roicpp_prefix)
     return root_ver
 
 

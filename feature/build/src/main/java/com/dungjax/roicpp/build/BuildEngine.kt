@@ -2,6 +2,7 @@ package com.dungjax.roicpp.build
 
 import com.dungjax.roicpp.core.common.IoDispatcher
 import com.dungjax.roicpp.pty.NativePty
+import com.dungjax.roicpp.toolchain.ToolchainPackageVerifier
 import com.dungjax.roicpp.toolchain.ToolchainPaths
 import com.dungjax.roicpp.workspace.BuildSystemKind
 import com.dungjax.roicpp.workspace.CppBuildType
@@ -33,6 +34,7 @@ class BuildEngine @Inject constructor(
         config: RoiCppProjectConfig = ProjectConfigStore.load(projectRoot)
     ): BuildResult = withContext(ioDispatcher) {
         toolchainPaths.ensureBaseDirectories()
+        ToolchainPackageVerifier.ensureClangConfigs(toolchainPaths.prefixDir)
 
         if (!toolchainPaths.clangppBinary.exists() || !toolchainPaths.clangppBinary.canExecute()) {
             return@withContext BuildResult(

@@ -51,6 +51,7 @@ class ToolchainManager @Inject constructor(
 
     fun inspectStatus(): ToolchainStatus {
         paths.ensureBaseDirectories()
+        ToolchainPackageVerifier.ensureClangConfigs(paths.prefixDir)
         return ToolchainStatus(
             hasClangpp = paths.clangppBinary.exists() && paths.clangppBinary.canExecute(),
             hasCmake = paths.cmakeBinary.exists() && paths.cmakeBinary.canExecute(),
