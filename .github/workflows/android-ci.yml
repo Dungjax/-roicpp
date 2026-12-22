@@ -3,8 +3,12 @@ name: Android CI
 on:
   push:
     branches: [ main, develop ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: write
 
 jobs:
   build-and-test:
@@ -50,8 +54,24 @@ jobs:
       - name: Assemble Sideload Debug APK
         run: ./gradlew assembleSideloadDebug --stacktrace
 
-      - name: Upload Sideload Debug APK
+      - name: Upload Sideload Debug APK (Artifact)
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: roicpp-sideload-debug-apk
           path: app/build/outputs/apk/sideload/debug/*.apk
+          retention-days: 7
+
+      - name: Publish APK to GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-debug' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && format('RoiCpp {0}', github.ref_name) || 'RoiCpp Latest Debug Build' }}
+          body: |
+            Automated sideload debug APK build (`targetSdk = 28`, `arm64-v8a` & `x86_64` JNI PTY).
+            - Commit: `${{ github.sha }}`
+            - Run: `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          files: app/build/outputs/apk/sideload/debug/*.apk
