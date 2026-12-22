@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,6 +123,13 @@ fun IdeScreen(
     val lspServerState by viewModel.lspServerState.collectAsStateWithLifecycle()
     val lspDiagnosticsByFile by viewModel.lspDiagnosticsByFile.collectAsStateWithLifecycle()
     val debugState by viewModel.debugSessionState.collectAsStateWithLifecycle()
+
+    // Resize the IDE above the on-screen keyboard and prioritize the terminal dock while typing.
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isTypingInTerminal = isImeVisible &&
+        uiState.bottomDockVisible &&
+        uiState.activeBottomTab == BottomDockTab.TERMINAL
 
     val mergedProblems = remember(uiState.diagnostics, lspDiagnosticsByFile) {
         val lspList = lspDiagnosticsByFile.values.flatten().map { it.toCompilerDiagnostic() }
@@ -266,6 +277,7 @@ fun IdeScreen(
 
     val mainScaffold: @Composable () -> Unit = {
         Scaffold(
+            modifier = Modifier.imePadding(),
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -394,7 +406,13 @@ fun IdeScreen(
 
                         Box(
                             modifier = Modifier
-                                .weight(if (uiState.bottomDockVisible) 0.58f else 1f)
+                                .weight(
+                                    when {
+                                        !uiState.bottomDockVisible -> 1f
+                                        isTypingInTerminal -> 0.22f
+                                        else -> 0.58f
+                                    }
+                                )
                                 .fillMaxWidth()
                         ) {
                             val activeTab = uiState.activeTab
@@ -513,7 +531,7 @@ fun IdeScreen(
                             HorizontalDivider()
                             Column(
                                 modifier = Modifier
-                                    .weight(0.42f)
+                                    .weight(if (isTypingInTerminal) 0.78f else 0.42f)
                                     .fillMaxWidth()
                             ) {
                                 BottomDockHeader(
