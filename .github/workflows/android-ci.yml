@@ -52,10 +52,58 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew lintSideloadDebug --stacktrace
 
+      - name: Configure stable APK signing
+        id: signing
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork || false }}
+        run: |
+          missing=""
+          for name in \
+            ANDROID_SIGNING_KEYSTORE_BASE64 \
+            ANDROID_SIGNING_STORE_PASSWORD \
+            ANDROID_SIGNING_KEY_ALIAS \
+            ANDROID_SIGNING_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+
+          if [ -n "$missing" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$IS_FORK_PR" = "true" ]; then
+              echo "::notice::Skipping APK packaging for fork pull request because repository secrets are unavailable."
+              echo "configured=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Missing required GitHub Actions secrets:$missing"
+            echo "Configure the stable Android signing secrets before building an APK."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/roicpp-signing.jks"
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" \
+            -storepass "$ANDROID_SIGNING_STORE_PASSWORD" \
+            -alias "$ANDROID_SIGNING_KEY_ALIAS" >/dev/null
+
+          {
+            printf 'ANDROID_SIGNING_STORE_FILE=%s\n' "$KEYSTORE_PATH"
+            printf 'ANDROID_SIGNING_STORE_PASSWORD=%s\n' "$ANDROID_SIGNING_STORE_PASSWORD"
+            printf 'ANDROID_SIGNING_KEY_ALIAS=%s\n' "$ANDROID_SIGNING_KEY_ALIAS"
+            printf 'ANDROID_SIGNING_KEY_PASSWORD=%s\n' "$ANDROID_SIGNING_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
       - name: Assemble Sideload Debug APK
+        if: steps.signing.outputs.configured == 'true'
         run: ./gradlew assembleSideloadDebug --stacktrace
 
       - name: Upload Sideload Debug APK (Artifact)
+        if: steps.signing.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
@@ -64,7 +112,7 @@ jobs:
           retention-days: 7
 
       - name: Publish APK to GitHub Release
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: steps.signing.outputs.configured == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-debug' }}
