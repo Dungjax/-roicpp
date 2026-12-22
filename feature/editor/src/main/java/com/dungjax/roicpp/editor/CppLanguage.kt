@@ -16,12 +16,21 @@ import io.github.rosemoe.sora.text.ContentReference
 import io.github.rosemoe.sora.widget.SymbolPairMatch
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
+data class EditorCompletionCandidate(
+    val label: String,
+    val detail: String,
+    val insertText: String,
+    val lspKind: Int = 1
+)
+
 /**
  * Lightweight C++20/23 Language provider for Sora Editor with fast lexical highlighting,
- * bracket pairing, smart indentation, and keyword/STL completion.
- * Designed to integrate seamlessly with clangd editor-lsp in Phase 4.
+ * bracket pairing, smart indentation, keyword/STL completion, and optional real-time
+ * clangd LSP completion hook.
  */
-class CppLanguage : EmptyLanguage() {
+class CppLanguage(
+    private val lspCompletionProvider: ((line0Based: Int, col0Based: Int) -> List<EditorCompletionCandidate>)? = null
+) : EmptyLanguage() {
 
     private val analyzer = CppAnalyzeManager()
 
@@ -55,10 +64,30 @@ class CppLanguage : EmptyLanguage() {
             start--
         }
         val prefix = lineStr.substring(start, end)
-        if (prefix.length < 2) return
 
+        // 1. Live clangd LSP completions (runs on Sora's background completion worker thread)
+        val lspItems = runCatching {
+            lspCompletionProvider?.invoke(position.line, position.column).orEmpty()
+        }.getOrDefault(emptyList())
+
+        val seenLabels = HashSet<String>()
+        for (item in lspItems.take(40)) {
+            if (seenLabels.add(item.label)) {
+                publisher.addItem(
+                    SimpleCompletionItem(
+                        item.label,
+                        item.detail.ifBlank { "clangd" },
+                        prefix.length,
+                        item.insertText
+                    ).kind(mapLspKind(item.lspKind))
+                )
+            }
+        }
+
+        // 2. Built-in C++20 keyword & STL fallback
+        if (prefix.length < 2) return
         val matches = (CPP_KEYWORDS + CPP_STL_SNIPPETS)
-            .filter { it.startsWith(prefix, ignoreCase = false) && it != prefix }
+            .filter { it.startsWith(prefix, ignoreCase = false) && it != prefix && it !in seenLabels }
             .take(25)
 
         for (candidate in matches) {
@@ -76,6 +105,22 @@ class CppLanguage : EmptyLanguage() {
                 ).kind(kind)
             )
         }
+    }
+
+    private fun mapLspKind(lspKind: Int): CompletionItemKind = when (lspKind) {
+        2, 3 -> CompletionItemKind.Method
+        4 -> CompletionItemKind.Constructor
+        5 -> CompletionItemKind.Field
+        6 -> CompletionItemKind.Variable
+        7 -> CompletionItemKind.Class
+        8 -> CompletionItemKind.Interface
+        9 -> CompletionItemKind.Module
+        10 -> CompletionItemKind.Property
+        14 -> CompletionItemKind.Keyword
+        15 -> CompletionItemKind.Snippet
+        21 -> CompletionItemKind.Constant
+        22 -> CompletionItemKind.Struct
+        else -> CompletionItemKind.Identifier
     }
 
     private class CppAnalyzeManager : SimpleAnalyzeManager<Unit>() {

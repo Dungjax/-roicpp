@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.Icon
@@ -51,6 +52,9 @@ fun SymbolInputBar(
     onInsertSymbol: (String) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onFormatCode: (() -> Unit)? = null,
+    onHoverInfo: (() -> Unit)? = null,
+    onGoToDefinition: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -73,6 +77,21 @@ fun SymbolInputBar(
             }
             IconButton(onClick = onRedo) {
                 Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+            }
+            if (onFormatCode != null) {
+                IconButton(onClick = onFormatCode) {
+                    Icon(Icons.AutoMirrored.Filled.FormatAlignLeft, contentDescription = "Format (clang-format)")
+                }
+            }
+            if (onHoverInfo != null) {
+                TextButton(onClick = onHoverInfo) {
+                    Text("Hover", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (onGoToDefinition != null) {
+                TextButton(onClick = onGoToDefinition) {
+                    Text("Def", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
             }
             for ((label, insertText) in CPP_SYMBOLS) {
                 TextButton(

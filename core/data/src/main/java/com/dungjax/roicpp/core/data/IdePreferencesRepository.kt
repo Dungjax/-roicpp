@@ -31,6 +31,8 @@ data class IdeSettings(
     val wordWrap: Boolean = false,
     val autoSaveBeforeBuild: Boolean = true,
     val defaultCppStandard: String = "c++20",
+    val lspEnabled: Boolean = true,
+    val clangFormatStyle: String = "Google",
     val lastOpenedProjectPath: String? = null,
     val manifestUrl: String = DEFAULT_MANIFEST_URL
 ) {
@@ -51,6 +53,8 @@ class IdePreferencesRepository @Inject constructor(
         val WORD_WRAP = booleanPreferencesKey("word_wrap")
         val AUTO_SAVE = booleanPreferencesKey("auto_save_before_build")
         val CPP_STANDARD = stringPreferencesKey("default_cpp_standard")
+        val LSP_ENABLED = booleanPreferencesKey("lsp_enabled")
+        val CLANG_FORMAT_STYLE = stringPreferencesKey("clang_format_style")
         val LAST_PROJECT_PATH = stringPreferencesKey("last_project_path")
         val MANIFEST_URL = stringPreferencesKey("toolchain_manifest_url")
     }
@@ -65,6 +69,8 @@ class IdePreferencesRepository @Inject constructor(
             wordWrap = prefs[Keys.WORD_WRAP] ?: false,
             autoSaveBeforeBuild = prefs[Keys.AUTO_SAVE] ?: true,
             defaultCppStandard = prefs[Keys.CPP_STANDARD] ?: "c++20",
+            lspEnabled = prefs[Keys.LSP_ENABLED] ?: true,
+            clangFormatStyle = prefs[Keys.CLANG_FORMAT_STYLE] ?: "Google",
             lastOpenedProjectPath = prefs[Keys.LAST_PROJECT_PATH],
             manifestUrl = prefs[Keys.MANIFEST_URL] ?: IdeSettings.DEFAULT_MANIFEST_URL
         )
@@ -88,6 +94,14 @@ class IdePreferencesRepository @Inject constructor(
 
     suspend fun updateDefaultCppStandard(std: String) {
         context.ideDataStore.edit { it[Keys.CPP_STANDARD] = std }
+    }
+
+    suspend fun updateLspEnabled(enabled: Boolean) {
+        context.ideDataStore.edit { it[Keys.LSP_ENABLED] = enabled }
+    }
+
+    suspend fun updateClangFormatStyle(style: String) {
+        context.ideDataStore.edit { it[Keys.CLANG_FORMAT_STYLE] = style }
     }
 
     suspend fun updateLastOpenedProject(path: String?) {

@@ -6,10 +6,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dungjax.roicpp.build.BuildEngine
 import com.dungjax.roicpp.build.CompilerDiagnostic
+import com.dungjax.roicpp.build.DiagnosticSeverity
 import com.dungjax.roicpp.core.data.EditorThemeId
 import com.dungjax.roicpp.core.data.IdePreferencesRepository
 import com.dungjax.roicpp.core.data.IdeSettings
+import com.dungjax.roicpp.editor.EditorCompletionCandidate
+import com.dungjax.roicpp.editor.EditorDiagnosticMarker
 import com.dungjax.roicpp.editor.EditorJumpRequest
+import com.dungjax.roicpp.lsp.ClangFormatRunner
+import com.dungjax.roicpp.lsp.ClangdLspClient
+import com.dungjax.roicpp.lsp.LspDiagnostic
+import com.dungjax.roicpp.lsp.LspDiagnosticSeverity
+import com.dungjax.roicpp.lsp.LspServerState
 import com.dungjax.roicpp.service.IdeRuntimeService
 import com.dungjax.roicpp.terminal.TerminalSessionManager
 import com.dungjax.roicpp.terminal.TerminalSessionState
@@ -34,14 +42,19 @@ import com.dungjax.roicpp.workspace.git.GitManager
 import com.dungjax.roicpp.workspace.git.GitStatusSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import javax.inject.Inject
 
@@ -74,6 +87,7 @@ data class IdeUiState(
     val openTabs: List<OpenEditorTab> = emptyList(),
     val activeTabPath: String? = null,
     val jumpRequest: EditorJumpRequest? = null,
+    val hoverText: String? = null,
     val bottomDockVisible: Boolean = true,
     val activeBottomTab: BottomDockTab = BottomDockTab.TERMINAL,
     val activeTerminalTab: TerminalTabKind = TerminalTabKind.RUN,
@@ -114,6 +128,8 @@ class IdeViewModel @Inject constructor(
     private val buildEngine: BuildEngine,
     private val terminalManager: TerminalSessionManager,
     private val gitManager: GitManager,
+    private val lspClient: ClangdLspClient,
+    private val clangFormatRunner: ClangFormatRunner,
     private val preferences: IdePreferencesRepository
 ) : ViewModel() {
 
@@ -133,12 +149,22 @@ class IdeViewModel @Inject constructor(
     val toolchainInstallState: StateFlow<ToolchainInstallState> =
         toolchainManager.installState
 
+    val lspServerState: StateFlow<LspServerState> = lspClient.serverState
+
+    val lspDiagnosticsByFile: StateFlow<Map<String, List<LspDiagnostic>>> =
+        lspClient.diagnosticsByFile
+
+    private var lspDidChangeJob: Job? = null
+
     init {
         initializeWorkspace()
     }
 
     private fun initializeWorkspace() {
         viewModelScope.launch {
+            val initialSettings = preferences.settingsFlow.first()
+            lspClient.setEnabled(initialSettings.lspEnabled)
+
             val status = toolchainManager.inspectStatus()
             val projectsRoot = toolchainManager.paths.projectsDir
             val defaultProject = workspaceManager.ensureDefaultProject(projectsRoot)
@@ -154,6 +180,35 @@ class IdeViewModel @Inject constructor(
                 )
             }
             openProject(defaultProject)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        lspClient.onAppBackgrounded()
+    }
+
+    fun onAppForegrounded() {
+        lspClient.onAppForegrounded()
+    }
+
+    fun toggleLspEnabled() {
+        val next = !settings.value.lspEnabled
+        updateLspEnabled(next)
+    }
+
+    fun updateLspEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.updateLspEnabled(enabled)
+            lspClient.setEnabled(enabled)
+            _uiState.update {
+                it.copy(statusMessage = if (enabled) "clangd LSP enabled" else "clangd LSP disabled (low-RAM mode)")
+            }
+        }
+    }
+
+    fun updateClangFormatStyle(style: String) {
+        viewModelScope.launch {
+            preferences.updateClangFormatStyle(style)
         }
     }
 
@@ -191,11 +246,29 @@ class IdeViewModel @Inject constructor(
                     activeTabPath = entryFile?.absolutePath,
                     diagnostics = emptyList(),
                     buildLog = "",
+                    hoverText = null,
                     activeGitDiff = null,
                     statusMessage = "Opened ${projectDir.name}"
                 )
             }
+
+            startLspForProject(projectDir, config)
+            if (entryFile != null && tabs.isNotEmpty()) {
+                lspClient.didOpen(entryFile, tabs.first().content)
+            }
             refreshGit()
+        }
+    }
+
+    private fun startLspForProject(projectDir: File, config: RoiCppProjectConfig) {
+        viewModelScope.launch {
+            val buildDir = ProjectConfigStore.resolveBuildDir(
+                projectRoot = projectDir,
+                config = config,
+                internalProjectsRoot = toolchainManager.paths.projectsDir,
+                buildsCacheDir = toolchainManager.paths.buildsCacheDir
+            )
+            lspClient.startForWorkspace(projectDir, buildDir)
         }
     }
 
@@ -287,6 +360,7 @@ class IdeViewModel @Inject constructor(
                 _uiState.value.openTabs
             } else {
                 val content = workspaceManager.readText(file)
+                lspClient.didOpen(file, content)
                 _uiState.value.openTabs + OpenEditorTab(file = file, content = content)
             }
             val jump = if (jumpLine != null) {
@@ -298,13 +372,15 @@ class IdeViewModel @Inject constructor(
                 it.copy(
                     openTabs = updatedTabs,
                     activeTabPath = file.absolutePath,
-                    jumpRequest = jump
+                    jumpRequest = jump,
+                    hoverText = null
                 )
             }
         }
     }
 
     fun closeTab(filePath: String) {
+        lspClient.didClose(File(filePath))
         _uiState.update { state ->
             val remaining = state.openTabs.filterNot { it.file.absolutePath == filePath }
             val nextActive = if (state.activeTabPath == filePath) {
@@ -312,7 +388,7 @@ class IdeViewModel @Inject constructor(
             } else {
                 state.activeTabPath
             }
-            state.copy(openTabs = remaining, activeTabPath = nextActive)
+            state.copy(openTabs = remaining, activeTabPath = nextActive, hoverText = null)
         }
     }
 
@@ -326,6 +402,98 @@ class IdeViewModel @Inject constructor(
                 }
             }
             state.copy(openTabs = updated)
+        }
+
+        // Debounced LSP didChange sync (300ms) for smooth 60fps typing
+        lspDidChangeJob?.cancel()
+        lspDidChangeJob = viewModelScope.launch {
+            delay(300L)
+            lspClient.didChange(File(filePath), newText)
+        }
+    }
+
+    fun fetchLspCompletionsBlocking(
+        file: File,
+        line0Based: Int,
+        col0Based: Int
+    ): List<EditorCompletionCandidate> {
+        if (lspClient.serverState.value != LspServerState.Ready) return emptyList()
+        return runCatching {
+            runBlocking {
+                withTimeoutOrNull(1_500L) {
+                    lspClient.requestCompletion(file, line0Based, col0Based)
+                }.orEmpty().map { item ->
+                    EditorCompletionCandidate(
+                        label = item.label,
+                        detail = item.detail,
+                        insertText = item.insertText,
+                        lspKind = item.kind
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun requestHoverAt(line0Based: Int, col0Based: Int) {
+        val activeFile = _uiState.value.activeTab?.file ?: return
+        viewModelScope.launch {
+            if (lspClient.serverState.value != LspServerState.Ready) {
+                _uiState.update { it.copy(statusMessage = "Hover unavailable: clangd is not ready") }
+                return@launch
+            }
+            val hover = lspClient.requestHover(activeFile, line0Based, col0Based)
+            if (hover != null) {
+                _uiState.update { it.copy(hoverText = hover.contents) }
+            } else {
+                _uiState.update { it.copy(statusMessage = "No hover information at cursor") }
+            }
+        }
+    }
+
+    fun dismissHover() {
+        _uiState.update { it.copy(hoverText = null) }
+    }
+
+    fun requestGoToDefinitionAt(line0Based: Int, col0Based: Int) {
+        val activeFile = _uiState.value.activeTab?.file ?: return
+        viewModelScope.launch {
+            if (lspClient.serverState.value != LspServerState.Ready) {
+                _uiState.update { it.copy(statusMessage = "Go-to-Definition unavailable: clangd is not ready") }
+                return@launch
+            }
+            val location = lspClient.requestDefinition(activeFile, line0Based, col0Based)
+            if (location != null) {
+                val targetFile = File(location.filePath)
+                if (targetFile.exists()) {
+                    openFile(targetFile, jumpLine = location.line, jumpColumn = location.column)
+                    _uiState.update {
+                        it.copy(statusMessage = "Jumped to ${targetFile.name}:${location.line}")
+                    }
+                }
+            } else {
+                _uiState.update { it.copy(statusMessage = "No definition found at cursor") }
+            }
+        }
+    }
+
+    fun formatActiveFile(onApplyFormattedText: (String) -> Unit) {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        val activeTab = _uiState.value.activeTab ?: return
+        viewModelScope.launch {
+            val result = clangFormatRunner.formatCode(
+                projectRoot = projectRoot,
+                sourceFile = activeTab.file,
+                code = activeTab.content,
+                fallbackStyle = settings.value.clangFormatStyle
+            )
+            val formatted = result.formattedCode
+            if (result.success && formatted != null) {
+                onApplyFormattedText(formatted)
+                onEditorContentChanged(activeTab.file.absolutePath, formatted)
+                _uiState.update { it.copy(statusMessage = result.message) }
+            } else {
+                _uiState.update { it.copy(statusMessage = result.message) }
+            }
         }
     }
 
@@ -344,6 +512,7 @@ class IdeViewModel @Inject constructor(
         val dirtyTabs = _uiState.value.openTabs.filter { it.isDirty }
         for (tab in dirtyTabs) {
             workspaceManager.writeText(tab.file, tab.content)
+            lspClient.didSave(tab.file)
         }
         if (dirtyTabs.isNotEmpty()) {
             _uiState.update { state ->
@@ -421,6 +590,13 @@ class IdeViewModel @Inject constructor(
                         "Build failed (${result.diagnostics.size} diagnostics)"
                     }
                 )
+            }
+
+            // Refresh clangd compile_commands.json after successful CMake/SingleFile build
+            if (result.success && settings.value.lspEnabled && lspClient.isClangdInstalled() &&
+                lspClient.serverState.value != LspServerState.Ready
+            ) {
+                startLspForProject(projectRoot, config)
             }
 
             val outputBinary = result.outputBinary
@@ -718,6 +894,10 @@ class IdeViewModel @Inject constructor(
                         )
                     }
                     refreshGit()
+                    val root = _uiState.value.projectRoot
+                    if (root != null && status.hasClangd && settings.value.lspEnabled) {
+                        startLspForProject(root, _uiState.value.projectConfig)
+                    }
                 }
         }
     }
@@ -734,6 +914,10 @@ class IdeViewModel @Inject constructor(
                         )
                     }
                     refreshGit()
+                    val root = _uiState.value.projectRoot
+                    if (root != null && status.hasClangd && settings.value.lspEnabled) {
+                        startLspForProject(root, _uiState.value.projectConfig)
+                    }
                 }
         }
     }
@@ -750,3 +934,24 @@ class IdeViewModel @Inject constructor(
         viewModelScope.launch { preferences.updateWordWrap(enabled) }
     }
 }
+
+fun LspDiagnostic.toEditorMarker(): EditorDiagnosticMarker = EditorDiagnosticMarker(
+    startLine0 = range.start.line,
+    startCol0 = range.start.character,
+    endLine0 = range.end.line,
+    endCol0 = range.end.character,
+    isError = severity == LspDiagnosticSeverity.ERROR,
+    message = message
+)
+
+fun LspDiagnostic.toCompilerDiagnostic(): CompilerDiagnostic = CompilerDiagnostic(
+    filePath = filePath,
+    line = range.start.line + 1,
+    column = range.start.character + 1,
+    severity = when (severity) {
+        LspDiagnosticSeverity.ERROR -> DiagnosticSeverity.ERROR
+        LspDiagnosticSeverity.WARNING -> DiagnosticSeverity.WARNING
+        else -> DiagnosticSeverity.NOTE
+    },
+    message = "[clangd] $message"
+)

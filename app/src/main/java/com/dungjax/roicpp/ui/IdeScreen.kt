@@ -86,6 +86,8 @@ import com.dungjax.roicpp.editor.CppCodeEditor
 import com.dungjax.roicpp.editor.CppEditorController
 import com.dungjax.roicpp.editor.CppEditorTheme
 import com.dungjax.roicpp.editor.SymbolInputBar
+import com.dungjax.roicpp.lsp.ClangFormatRunner
+import com.dungjax.roicpp.lsp.LspServerState
 import com.dungjax.roicpp.terminal.TerminalPanel
 import com.dungjax.roicpp.toolchain.PackageManagerPanel
 import com.dungjax.roicpp.toolchain.ToolchainManagerDialog
@@ -107,6 +109,13 @@ fun IdeScreen(
     val installedPackageIds by viewModel.installedPackageIds.collectAsStateWithLifecycle()
     val terminalSessions by viewModel.terminalSessions.collectAsStateWithLifecycle()
     val installState by viewModel.toolchainInstallState.collectAsStateWithLifecycle()
+    val lspServerState by viewModel.lspServerState.collectAsStateWithLifecycle()
+    val lspDiagnosticsByFile by viewModel.lspDiagnosticsByFile.collectAsStateWithLifecycle()
+
+    val mergedProblems = remember(uiState.diagnostics, lspDiagnosticsByFile) {
+        val lspList = lspDiagnosticsByFile.values.flatten().map { it.toCompilerDiagnostic() }
+        lspList + uiState.diagnostics
+    }
 
     val isExpandedLayout = widthSizeClass != WindowWidthSizeClass.Compact
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -365,14 +374,21 @@ fun IdeScreen(
                         ) {
                             val activeTab = uiState.activeTab
                             if (activeTab != null) {
+                                val activeMarkers = remember(activeTab.file.absolutePath, lspDiagnosticsByFile) {
+                                    lspDiagnosticsByFile[activeTab.file.absolutePath]
+                                        .orEmpty()
+                                        .map { it.toEditorMarker() }
+                                }
                                 CppCodeEditor(
                                     file = activeTab.file,
                                     content = activeTab.content,
                                     theme = settings.editorTheme.toCppEditorTheme(),
                                     fontSizeSp = settings.fontSizeSp,
                                     wordWrap = settings.wordWrap,
+                                    diagnostics = activeMarkers,
                                     jumpRequest = uiState.jumpRequest,
                                     controller = editorController,
+                                    lspCompletionProvider = viewModel::fetchLspCompletionsBlocking,
                                     onContentChanged = { updated ->
                                         viewModel.onEditorContentChanged(activeTab.file.absolutePath, updated)
                                     },
@@ -389,12 +405,59 @@ fun IdeScreen(
                                     )
                                 }
                             }
+
+                            uiState.hoverText?.let { hoverDocs ->
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    tonalElevation = 6.dp,
+                                    shape = MaterialTheme.shapes.medium
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = hoverDocs,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = viewModel::dismissHover,
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Dismiss Hover",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         SymbolInputBar(
                             onInsertSymbol = { editorController.insertText(it) },
                             onUndo = { editorController.undo() },
-                            onRedo = { editorController.redo() }
+                            onRedo = { editorController.redo() },
+                            onFormatCode = {
+                                viewModel.formatActiveFile { formatted ->
+                                    editorController.replaceFullText(formatted)
+                                }
+                            },
+                            onHoverInfo = {
+                                val pos = editorController.currentCursor()
+                                viewModel.requestHoverAt(pos.line0Based, pos.col0Based)
+                            },
+                            onGoToDefinition = {
+                                val pos = editorController.currentCursor()
+                                viewModel.requestGoToDefinitionAt(pos.line0Based, pos.col0Based)
+                            }
                         )
 
                         if (uiState.bottomDockVisible) {
@@ -406,8 +469,10 @@ fun IdeScreen(
                             ) {
                                 BottomDockHeader(
                                     activeTab = uiState.activeBottomTab,
-                                    problemsCount = uiState.diagnostics.size,
+                                    problemsCount = mergedProblems.size,
+                                    lspState = lspServerState,
                                     onSelectTab = viewModel::selectBottomTab,
+                                    onToggleLsp = viewModel::toggleLspEnabled,
                                     onCloseDock = viewModel::toggleBottomDock
                                 )
                                 HorizontalDivider()
@@ -436,7 +501,7 @@ fun IdeScreen(
 
                                     BottomDockTab.PROBLEMS -> {
                                         ProblemsListView(
-                                            diagnostics = uiState.diagnostics,
+                                            diagnostics = mergedProblems,
                                             onJump = viewModel::jumpToDiagnostic,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -520,6 +585,8 @@ fun IdeScreen(
             onSelectTheme = viewModel::updateEditorTheme,
             onFontSizeChange = viewModel::updateFontSize,
             onWordWrapChange = viewModel::updateWordWrap,
+            onLspEnabledChange = viewModel::updateLspEnabled,
+            onClangFormatStyleChange = viewModel::updateClangFormatStyle,
             onDismiss = { showSettingsDialog = false }
         )
     }
@@ -682,7 +749,9 @@ private fun EditorTabStrip(
 private fun BottomDockHeader(
     activeTab: BottomDockTab,
     problemsCount: Int,
+    lspState: LspServerState,
     onSelectTab: (BottomDockTab) -> Unit,
+    onToggleLsp: () -> Unit,
     onCloseDock: () -> Unit
 ) {
     Row(
@@ -693,7 +762,13 @@ private fun BottomDockHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             BottomDockTab.entries.forEach { tab ->
                 val label = if (tab == BottomDockTab.PROBLEMS && problemsCount > 0) {
                     "${tab.title} ($problemsCount)"
@@ -706,6 +781,20 @@ private fun BottomDockHeader(
                     label = { Text(label, style = MaterialTheme.typography.labelMedium) }
                 )
             }
+            val (lspLabel, lspActive) = when (lspState) {
+                LspServerState.Ready -> "LSP: ON" to true
+                LspServerState.Starting -> "LSP: ..." to true
+                LspServerState.Suspended -> "LSP: Idle" to false
+                LspServerState.Disabled -> "LSP: Off" to false
+                LspServerState.NotInstalled -> "LSP: N/A" to false
+                LspServerState.Stopped -> "LSP: Off" to false
+                is LspServerState.Error -> "LSP: Err" to false
+            }
+            FilterChip(
+                selected = lspActive,
+                onClick = onToggleLsp,
+                label = { Text(lspLabel, style = MaterialTheme.typography.labelSmall) }
+            )
         }
         IconButton(onClick = onCloseDock, modifier = Modifier.size(30.dp)) {
             Icon(Icons.Default.Close, contentDescription = "Hide Bottom Panel", modifier = Modifier.size(18.dp))
@@ -796,13 +885,18 @@ private fun IdeSettingsDialog(
     onSelectTheme: (EditorThemeId) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onWordWrapChange: (Boolean) -> Unit,
+    onLspEnabledChange: (Boolean) -> Unit,
+    onClangFormatStyleChange: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("IDE Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text("Editor Theme", style = MaterialTheme.typography.labelLarge)
                 EditorThemeId.entries.forEach { theme ->
                     Row(
@@ -836,6 +930,37 @@ private fun IdeSettingsDialog(
                 ) {
                     Text("Word Wrap", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = settings.wordWrap, onCheckedChange = onWordWrapChange)
+                }
+
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("clangd LSP (Mobile Profile)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Disk PCH, malloc-trim, auto-suspend after 2m idle",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = settings.lspEnabled, onCheckedChange = onLspEnabledChange)
+                }
+
+                Text("clang-format Fallback Style", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ClangFormatRunner.SUPPORTED_STYLES.forEach { style ->
+                        FilterChip(
+                            selected = settings.clangFormatStyle == style,
+                            onClick = { onClangFormatStyleChange(style) },
+                            label = { Text(style) }
+                        )
+                    }
                 }
             }
         },
