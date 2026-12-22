@@ -23,3 +23,5 @@ feature/*/build/
 *.log
 toolchain-builder/out/
 toolchain-builder/work/
+__pycache__/
+*.pyc
