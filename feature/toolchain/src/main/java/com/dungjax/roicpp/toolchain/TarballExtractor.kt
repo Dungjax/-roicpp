@@ -125,7 +125,10 @@ object TarballExtractor {
 
     private fun applyPosixPermissions(file: File, tarMode: Int, normalizedName: String) {
         val isExecutableBit = (tarMode and 0b001_001_001) != 0
-        val inBinDir = normalizedName.startsWith("bin/") || normalizedName.startsWith("local/bin/")
+        val inBinDir = normalizedName.startsWith("bin/") ||
+            normalizedName.startsWith("local/bin/") ||
+            normalizedName.startsWith("libexec/") ||
+            normalizedName.startsWith("local/libexec/")
         if (isExecutableBit || inBinDir) {
             file.setExecutable(true, false)
         }

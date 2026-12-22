@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g., toolchain-v1.0.0)'
+        description: 'Release tag (e.g., toolchain-v1.0.1)'
         required: true
-        default: 'toolchain-v1.0.0'
+        default: 'toolchain-v1.0.1'
       packages:
-        description: 'Comma-separated packages to build (core-clang,cmake-ninja,clangd,lldb-dap,git)'
+        description: 'Comma-separated packages to build (core-clang,cmake-ninja,git,lldb-dap,clangd)'
         required: true
-        default: 'core-clang,cmake-ninja'
+        default: 'core-clang,cmake-ninja,git,lldb-dap'
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Install host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl jq tar zstd xz-utils python3
+          sudo apt-get install -y curl jq tar zstd xz-utils python3 dpkg binutils patchelf
 
       - name: Build modular ARM64 toolchain packages & manifest.json
         env:
@@ -33,7 +33,7 @@ jobs:
           ROICPP_GITHUB_REPO: ${{ github.repository }}
           ROICPP_PACKAGES: ${{ inputs.packages }}
         run: |
-          chmod +x toolchain-builder/build-toolchain.sh
+          chmod +x toolchain-builder/build-toolchain.sh toolchain-builder/repackage-termux.py
           ./toolchain-builder/build-toolchain.sh
 
       - name: Publish Release Artifacts
@@ -41,6 +41,7 @@ jobs:
         with:
           tag_name: ${{ inputs.release_tag }}
           name: "RoiCpp ARM64 Toolchain ${{ inputs.release_tag }}"
+          make_latest: "true"
           files: |
             toolchain-builder/out/*.tar.zst
             toolchain-builder/out/manifest.json

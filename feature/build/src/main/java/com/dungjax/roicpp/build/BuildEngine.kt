@@ -92,6 +92,7 @@ class BuildEngine @Inject constructor(
             addAll(debugFlags)
             addAll(config.compilerFlags)
             add(source.absolutePath)
+            add("-Wl,-rpath,${toolchainPaths.libDir.absolutePath}")
             add("-o")
             add(outputBin.absolutePath)
         }
@@ -134,6 +135,8 @@ class BuildEngine @Inject constructor(
             add("-DCMAKE_BUILD_TYPE=${config.buildType.name}")
             add("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
             add("-DCMAKE_PREFIX_PATH=${toolchainPaths.localDir.absolutePath}")
+            add("-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,${toolchainPaths.libDir.absolutePath}")
+            add("-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath,${toolchainPaths.libDir.absolutePath}")
             addAll(config.cmakeArgs)
         }
 

@@ -110,4 +110,29 @@ class ToolchainManifestAndExtractorTest {
             TarballExtractor.extract(archive, dest)
         }
     }
+
+    @Test
+    fun verifierRejectsStubArchiveMissingRequiredBinaries() {
+        val dest = tempFolder.newFolder("stub-usr")
+        File(dest, "bin").mkdirs()
+        File(dest, ".roicpp-pkg-core-clang.json").writeText("{}")
+
+        val missing = ToolchainPackageVerifier.missingExecutables("core-clang", dest)
+        assertThat(missing).containsExactly("bin/clang", "bin/clang++", "bin/make")
+    }
+
+    @Test
+    fun verifierAcceptsInstalledExecutableBinaries() {
+        val dest = tempFolder.newFolder("real-usr")
+        val binDir = File(dest, "bin").apply { mkdirs() }
+        for (name in listOf("clang", "clang++", "make")) {
+            File(binDir, name).apply {
+                writeText("#!/bin/sh\n")
+                setExecutable(true, false)
+            }
+        }
+
+        val missing = ToolchainPackageVerifier.missingExecutables("core-clang", dest)
+        assertThat(missing).isEmpty()
+    }
 }

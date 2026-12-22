@@ -79,6 +79,19 @@ class ToolchainPaths @Inject constructor(
             "LANG" to "en_US.UTF-8",
             "ROICPP_PREFIX" to prefixDir.absolutePath
         )
+        val gitExecPath = File(prefixDir, "libexec/git-core")
+        if (gitExecPath.isDirectory) {
+            base["GIT_EXEC_PATH"] = gitExecPath.absolutePath
+        }
+        val gitTemplateDir = File(prefixDir, "share/git-core/templates")
+        if (gitTemplateDir.isDirectory) {
+            base["GIT_TEMPLATE_DIR"] = gitTemplateDir.absolutePath
+        }
+        val caCert = File(prefixDir, "etc/tls/cert.pem")
+        if (caCert.isFile) {
+            base["SSL_CERT_FILE"] = caCert.absolutePath
+            base["GIT_SSL_CAINFO"] = caCert.absolutePath
+        }
         base.putAll(extraEnv)
         return base
     }

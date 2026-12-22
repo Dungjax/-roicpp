@@ -109,6 +109,18 @@ class ToolchainManager @Inject constructor(
                     )
                 }
 
+                val missingBins = ToolchainPackageVerifier.missingExecutables(spec.id, paths.prefixDir)
+                if (extracted == 0 || missingBins.isNotEmpty()) {
+                    val detail = if (missingBins.isNotEmpty()) {
+                        "Missing executable(s) after extraction: ${missingBins.joinToString(", ")}"
+                    } else {
+                        "Archive contained no files"
+                    }
+                    throw IOException(
+                        "Package '${spec.id}' is incomplete or an empty placeholder ($detail). Refresh manifest and retry."
+                    )
+                }
+
                 installedPackageDao.upsert(
                     InstalledPackageEntity(
                         id = spec.id,
@@ -170,6 +182,10 @@ class ToolchainManager @Inject constructor(
                         entriesExtracted = progress.entriesExtracted,
                         currentEntry = progress.currentEntry
                     )
+                }
+
+                if (extracted == 0) {
+                    throw IOException("Archive '$safeName' contained no files.")
                 }
 
                 installedPackageDao.upsert(
