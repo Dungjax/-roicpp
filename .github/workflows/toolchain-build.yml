@@ -1,0 +1,47 @@
+name: Build & Release ARM64 Toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g., toolchain-v1.0.0)'
+        required: true
+        default: 'toolchain-v1.0.0'
+      packages:
+        description: 'Comma-separated packages to build (core-clang,cmake-ninja,clangd,lldb-dap,git)'
+        required: true
+        default: 'core-clang,cmake-ninja'
+
+permissions:
+  contents: write
+
+jobs:
+  build-toolchain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl jq tar zstd xz-utils python3
+
+      - name: Build modular ARM64 toolchain packages & manifest.json
+        env:
+          ROICPP_RELEASE_TAG: ${{ inputs.release_tag }}
+          ROICPP_GITHUB_REPO: ${{ github.repository }}
+          ROICPP_PACKAGES: ${{ inputs.packages }}
+        run: |
+          chmod +x toolchain-builder/build-toolchain.sh
+          ./toolchain-builder/build-toolchain.sh
+
+      - name: Publish Release Artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "RoiCpp ARM64 Toolchain ${{ inputs.release_tag }}"
+          files: |
+            toolchain-builder/out/*.tar.zst
+            toolchain-builder/out/manifest.json
+            toolchain-builder/out/SHA256SUMS.txt

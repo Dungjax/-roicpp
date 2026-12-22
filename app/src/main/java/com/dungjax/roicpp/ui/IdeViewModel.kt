@@ -1,0 +1,752 @@
+package com.dungjax.roicpp.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.dungjax.roicpp.build.BuildEngine
+import com.dungjax.roicpp.build.CompilerDiagnostic
+import com.dungjax.roicpp.core.data.EditorThemeId
+import com.dungjax.roicpp.core.data.IdePreferencesRepository
+import com.dungjax.roicpp.core.data.IdeSettings
+import com.dungjax.roicpp.editor.EditorJumpRequest
+import com.dungjax.roicpp.service.IdeRuntimeService
+import com.dungjax.roicpp.terminal.TerminalSessionManager
+import com.dungjax.roicpp.terminal.TerminalSessionState
+import com.dungjax.roicpp.terminal.TerminalTabKind
+import com.dungjax.roicpp.toolchain.CuratedPackageCatalog
+import com.dungjax.roicpp.toolchain.CuratedPackageItem
+import com.dungjax.roicpp.toolchain.ToolchainInstallState
+import com.dungjax.roicpp.toolchain.ToolchainManager
+import com.dungjax.roicpp.toolchain.ToolchainPackageSpec
+import com.dungjax.roicpp.toolchain.ToolchainStatus
+import com.dungjax.roicpp.workspace.BuildTargetParser
+import com.dungjax.roicpp.workspace.FileNode
+import com.dungjax.roicpp.workspace.ProjectConfigStore
+import com.dungjax.roicpp.workspace.ProjectTemplate
+import com.dungjax.roicpp.workspace.RoiCppProjectConfig
+import com.dungjax.roicpp.workspace.WorkspaceManager
+import com.dungjax.roicpp.workspace.git.GitBranchEntry
+import com.dungjax.roicpp.workspace.git.GitCommitEntry
+import com.dungjax.roicpp.workspace.git.GitDiffDialogState
+import com.dungjax.roicpp.workspace.git.GitHttpsCredentials
+import com.dungjax.roicpp.workspace.git.GitManager
+import com.dungjax.roicpp.workspace.git.GitStatusSnapshot
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import javax.inject.Inject
+
+enum class SidebarSection(val title: String) {
+    EXPLORER("Explorer"),
+    GIT("Git"),
+    PACKAGES("Packages")
+}
+
+enum class BottomDockTab(val title: String) {
+    TERMINAL("Terminal"),
+    BUILD("Build Output"),
+    PROBLEMS("Problems")
+}
+
+data class OpenEditorTab(
+    val file: File,
+    val content: String,
+    val isDirty: Boolean = false
+)
+
+data class IdeUiState(
+    val activeSidebar: SidebarSection = SidebarSection.EXPLORER,
+    val projectRoot: File? = null,
+    val projectConfig: RoiCppProjectConfig = RoiCppProjectConfig(),
+    val discoveredTargets: List<String> = listOf("app"),
+    val availableProjects: List<File> = emptyList(),
+    val fileNodes: List<FileNode> = emptyList(),
+    val expandedDirs: Set<String> = emptySet(),
+    val openTabs: List<OpenEditorTab> = emptyList(),
+    val activeTabPath: String? = null,
+    val jumpRequest: EditorJumpRequest? = null,
+    val bottomDockVisible: Boolean = true,
+    val activeBottomTab: BottomDockTab = BottomDockTab.TERMINAL,
+    val activeTerminalTab: TerminalTabKind = TerminalTabKind.RUN,
+    val isBuilding: Boolean = false,
+    val buildLog: String = "",
+    val diagnostics: List<CompilerDiagnostic> = emptyList(),
+    val toolchainStatus: ToolchainStatus = ToolchainStatus(
+        hasClangpp = false,
+        hasCmake = false,
+        hasNinja = false,
+        hasMake = false,
+        hasGit = false,
+        hasClangd = false,
+        hasLldbDap = false,
+        prefixPath = ""
+    ),
+    val manifestPackages: List<ToolchainPackageSpec> = emptyList(),
+    val packageCatalog: List<CuratedPackageItem> = CuratedPackageCatalog.defaultEntries,
+    val manifestError: String? = null,
+    val gitStatus: GitStatusSnapshot = GitStatusSnapshot(),
+    val gitBranches: List<GitBranchEntry> = emptyList(),
+    val gitCommits: List<GitCommitEntry> = emptyList(),
+    val gitLastOutput: String? = null,
+    val activeGitDiff: GitDiffDialogState? = null,
+    val savedGitCreds: GitHttpsCredentials = GitHttpsCredentials(),
+    val sshPublicKey: String? = null,
+    val statusMessage: String = "Ready"
+) {
+    val activeTab: OpenEditorTab?
+        get() = openTabs.firstOrNull { it.file.absolutePath == activeTabPath }
+}
+
+@HiltViewModel
+class IdeViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
+    private val workspaceManager: WorkspaceManager,
+    private val toolchainManager: ToolchainManager,
+    private val buildEngine: BuildEngine,
+    private val terminalManager: TerminalSessionManager,
+    private val gitManager: GitManager,
+    private val preferences: IdePreferencesRepository
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(IdeUiState())
+    val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
+
+    val settings: StateFlow<IdeSettings> = preferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IdeSettings())
+
+    val installedPackageIds: StateFlow<Set<String>> = toolchainManager.installedPackagesFlow
+        .map { list -> list.map { it.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val terminalSessions: StateFlow<Map<TerminalTabKind, TerminalSessionState>> =
+        terminalManager.sessions
+
+    val toolchainInstallState: StateFlow<ToolchainInstallState> =
+        toolchainManager.installState
+
+    init {
+        initializeWorkspace()
+    }
+
+    private fun initializeWorkspace() {
+        viewModelScope.launch {
+            val status = toolchainManager.inspectStatus()
+            val projectsRoot = toolchainManager.paths.projectsDir
+            val defaultProject = workspaceManager.ensureDefaultProject(projectsRoot)
+            val projects = workspaceManager.listProjects(projectsRoot)
+            val creds = gitManager.credentialStore.loadHttpsCredentials()
+            val sshPub = gitManager.credentialStore.readSshPublicKey()
+            _uiState.update {
+                it.copy(
+                    toolchainStatus = status,
+                    availableProjects = projects,
+                    savedGitCreds = creds,
+                    sshPublicKey = sshPub
+                )
+            }
+            openProject(defaultProject)
+        }
+    }
+
+    fun selectSidebar(section: SidebarSection) {
+        _uiState.update { it.copy(activeSidebar = section) }
+        if (section == SidebarSection.GIT) {
+            refreshGit()
+        }
+    }
+
+    fun openProject(projectDir: File) {
+        viewModelScope.launch {
+            val config = ProjectConfigStore.load(projectDir)
+            val targets = BuildTargetParser.discoverTargets(projectDir)
+            val nodes = workspaceManager.flattenTree(projectDir, emptySet())
+            val entryFile = File(projectDir, "main.cpp").takeIf { it.exists() }
+                ?: File(projectDir, "src/main.cpp").takeIf { it.exists() }
+                ?: nodes.firstOrNull { !it.isDirectory }?.file
+
+            val tabs = if (entryFile != null) {
+                listOf(OpenEditorTab(entryFile, workspaceManager.readText(entryFile)))
+            } else {
+                emptyList()
+            }
+
+            preferences.updateLastOpenedProject(projectDir.absolutePath)
+            _uiState.update {
+                it.copy(
+                    projectRoot = projectDir,
+                    projectConfig = config,
+                    discoveredTargets = targets,
+                    fileNodes = nodes,
+                    expandedDirs = emptySet(),
+                    openTabs = tabs,
+                    activeTabPath = entryFile?.absolutePath,
+                    diagnostics = emptyList(),
+                    buildLog = "",
+                    activeGitDiff = null,
+                    statusMessage = "Opened ${projectDir.name}"
+                )
+            }
+            refreshGit()
+        }
+    }
+
+    fun saveProjectConfig(config: RoiCppProjectConfig) {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            ProjectConfigStore.save(projectRoot, config)
+            val targets = BuildTargetParser.discoverTargets(projectRoot)
+            _uiState.update {
+                it.copy(
+                    projectConfig = config,
+                    discoveredTargets = targets,
+                    statusMessage = "Saved roicpp.json (target: ${config.activeTarget})"
+                )
+            }
+            refreshFileTree()
+        }
+    }
+
+    fun createNewProject(name: String, template: ProjectTemplate) {
+        viewModelScope.launch {
+            val root = toolchainManager.paths.projectsDir
+            val projectDir = workspaceManager.createProjectFromTemplate(root, name, template)
+            val projects = workspaceManager.listProjects(root)
+            _uiState.update { it.copy(availableProjects = projects) }
+            openProject(projectDir)
+        }
+    }
+
+    fun exportProjectToZip(destUri: Uri) {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            runCatching {
+                appContext.contentResolver.openOutputStream(destUri)?.use { out ->
+                    workspaceManager.exportProjectZip(projectRoot, out)
+                } ?: throw IllegalStateException("Unable to open destination file")
+            }.onSuccess { count ->
+                _uiState.update { it.copy(statusMessage = "Exported $count files to ZIP") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Export failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun importProjectFromZip(sourceUri: Uri, displayName: String) {
+        viewModelScope.launch {
+            val projectsRoot = toolchainManager.paths.projectsDir
+            val projectName = displayName.substringBeforeLast('.').ifBlank { "imported-cpp" }
+            runCatching {
+                appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    workspaceManager.importProjectZip(projectsRoot, projectName, input)
+                } ?: throw IllegalStateException("Unable to open ZIP archive")
+            }.onSuccess { importedDir ->
+                val projects = workspaceManager.listProjects(projectsRoot)
+                _uiState.update { it.copy(availableProjects = projects) }
+                openProject(importedDir)
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ZIP import failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun refreshFileTree() {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        val expanded = _uiState.value.expandedDirs
+        viewModelScope.launch {
+            val nodes = workspaceManager.flattenTree(projectRoot, expanded)
+            val targets = BuildTargetParser.discoverTargets(projectRoot)
+            _uiState.update { it.copy(fileNodes = nodes, discoveredTargets = targets) }
+        }
+    }
+
+    fun toggleDirectory(dir: File) {
+        val current = _uiState.value.expandedDirs
+        val next = if (dir.absolutePath in current) {
+            current - dir.absolutePath
+        } else {
+            current + dir.absolutePath
+        }
+        _uiState.update { it.copy(expandedDirs = next) }
+        refreshFileTree()
+    }
+
+    fun openFile(file: File, jumpLine: Int? = null, jumpColumn: Int? = null) {
+        viewModelScope.launch {
+            val existing = _uiState.value.openTabs.firstOrNull { it.file.absolutePath == file.absolutePath }
+            val updatedTabs = if (existing != null) {
+                _uiState.value.openTabs
+            } else {
+                val content = workspaceManager.readText(file)
+                _uiState.value.openTabs + OpenEditorTab(file = file, content = content)
+            }
+            val jump = if (jumpLine != null) {
+                EditorJumpRequest(file.absolutePath, jumpLine, jumpColumn ?: 1)
+            } else {
+                null
+            }
+            _uiState.update {
+                it.copy(
+                    openTabs = updatedTabs,
+                    activeTabPath = file.absolutePath,
+                    jumpRequest = jump
+                )
+            }
+        }
+    }
+
+    fun closeTab(filePath: String) {
+        _uiState.update { state ->
+            val remaining = state.openTabs.filterNot { it.file.absolutePath == filePath }
+            val nextActive = if (state.activeTabPath == filePath) {
+                remaining.lastOrNull()?.file?.absolutePath
+            } else {
+                state.activeTabPath
+            }
+            state.copy(openTabs = remaining, activeTabPath = nextActive)
+        }
+    }
+
+    fun onEditorContentChanged(filePath: String, newText: String) {
+        _uiState.update { state ->
+            val updated = state.openTabs.map { tab ->
+                if (tab.file.absolutePath == filePath) {
+                    tab.copy(content = newText, isDirty = true)
+                } else {
+                    tab
+                }
+            }
+            state.copy(openTabs = updated)
+        }
+    }
+
+    fun saveAllOpenTabs() {
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            val root = _uiState.value.projectRoot
+            if (root != null) {
+                val targets = BuildTargetParser.discoverTargets(root)
+                _uiState.update { it.copy(discoveredTargets = targets, statusMessage = "Saved all files") }
+            }
+        }
+    }
+
+    private suspend fun saveDirtyTabsSuspend() {
+        val dirtyTabs = _uiState.value.openTabs.filter { it.isDirty }
+        for (tab in dirtyTabs) {
+            workspaceManager.writeText(tab.file, tab.content)
+        }
+        if (dirtyTabs.isNotEmpty()) {
+            _uiState.update { state ->
+                state.copy(openTabs = state.openTabs.map { it.copy(isDirty = false) })
+            }
+        }
+    }
+
+    fun createFileInProject(fileName: String) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            val created = workspaceManager.createFile(root, fileName)
+            refreshFileTree()
+            openFile(created)
+        }
+    }
+
+    fun createFolderInProject(folderName: String) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            workspaceManager.createDirectory(root, folderName)
+            refreshFileTree()
+        }
+    }
+
+    fun deleteEntry(file: File) {
+        viewModelScope.launch {
+            workspaceManager.deleteEntry(file)
+            closeTab(file.absolutePath)
+            refreshFileTree()
+        }
+    }
+
+    fun buildAndRun(runAfterBuild: Boolean) {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        if (_uiState.value.isBuilding) return
+
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            IdeRuntimeService.start(appContext, "Building ${projectRoot.name}...")
+            _uiState.update {
+                it.copy(
+                    isBuilding = true,
+                    bottomDockVisible = true,
+                    activeBottomTab = BottomDockTab.BUILD,
+                    statusMessage = "Building ${projectRoot.name}..."
+                )
+            }
+
+            val config = ProjectConfigStore.load(projectRoot)
+            val result = buildEngine.build(
+                projectRoot = projectRoot,
+                activeSourceFile = _uiState.value.activeTab?.file,
+                config = config
+            )
+
+            _uiState.update {
+                it.copy(
+                    isBuilding = false,
+                    buildLog = result.buildLog,
+                    diagnostics = result.diagnostics,
+                    activeBottomTab = when {
+                        result.success && runAfterBuild -> BottomDockTab.TERMINAL
+                        !result.success && result.diagnostics.isNotEmpty() -> BottomDockTab.PROBLEMS
+                        else -> BottomDockTab.BUILD
+                    },
+                    activeTerminalTab = if (result.success && runAfterBuild) {
+                        TerminalTabKind.RUN
+                    } else {
+                        it.activeTerminalTab
+                    },
+                    statusMessage = if (result.success) {
+                        "Build succeeded (${result.durationMs} ms)"
+                    } else {
+                        "Build failed (${result.diagnostics.size} diagnostics)"
+                    }
+                )
+            }
+
+            val outputBinary = result.outputBinary
+            if (result.success && runAfterBuild && outputBinary != null) {
+                terminalManager.runBinary(
+                    binary = outputBinary,
+                    workingDir = projectRoot,
+                    args = config.runArgs,
+                    extraEnv = config.env
+                )
+            }
+        }
+    }
+
+    fun jumpToDiagnostic(diagnostic: CompilerDiagnostic) {
+        val file = File(diagnostic.filePath)
+        if (file.exists() && file.isFile) {
+            openFile(file, jumpLine = diagnostic.line, jumpColumn = diagnostic.column)
+        }
+    }
+
+    // --- Git Operations ---
+
+    fun refreshGit() {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            val status = gitManager.inspectStatus(projectRoot)
+            val branches = if (status.isGitRepo && status.gitAvailable) {
+                gitManager.listBranches(projectRoot)
+            } else emptyList()
+            val commits = if (status.isGitRepo && status.gitAvailable) {
+                gitManager.recentCommits(projectRoot)
+            } else emptyList()
+
+            _uiState.update {
+                it.copy(
+                    gitStatus = status,
+                    gitBranches = branches,
+                    gitCommits = commits
+                )
+            }
+        }
+    }
+
+    fun gitInit() {
+        val projectRoot = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            val res = gitManager.initRepository(projectRoot)
+            _uiState.update {
+                it.copy(
+                    gitLastOutput = res.combinedOutput.ifBlank { "Initialized empty Git repository" },
+                    statusMessage = if (res.success) "Git initialized" else "Git init failed"
+                )
+            }
+            refreshGit()
+        }
+    }
+
+    fun gitClone(remoteUrl: String, folderName: String) {
+        viewModelScope.launch {
+            val projectsRoot = toolchainManager.paths.projectsDir
+            val destDir = File(projectsRoot, folderName.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+            _uiState.update { it.copy(statusMessage = "Cloning $folderName...") }
+            val res = gitManager.cloneRepository(remoteUrl, destDir)
+            if (res.success) {
+                val projects = workspaceManager.listProjects(projectsRoot)
+                _uiState.update {
+                    it.copy(
+                        availableProjects = projects,
+                        gitLastOutput = "Cloned $folderName",
+                        statusMessage = "Cloned $folderName"
+                    )
+                }
+                openProject(destDir)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        gitLastOutput = res.combinedOutput,
+                        statusMessage = "Git clone failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun gitStageFile(path: String) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            gitManager.stageFile(root, path)
+            refreshGit()
+        }
+    }
+
+    fun gitUnstageFile(path: String) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            gitManager.unstageFile(root, path)
+            refreshGit()
+        }
+    }
+
+    fun gitStageAll() {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            gitManager.stageAll(root)
+            refreshGit()
+        }
+    }
+
+    fun gitCommit(message: String) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            val res = gitManager.commit(root, message)
+            _uiState.update {
+                it.copy(
+                    gitLastOutput = res.combinedOutput,
+                    statusMessage = if (res.success) "Committed changes" else "Commit failed"
+                )
+            }
+            refreshGit()
+        }
+    }
+
+    fun gitViewDiff(path: String, staged: Boolean) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            val lines = gitManager.diffFile(root, path, staged)
+            _uiState.update {
+                it.copy(activeGitDiff = GitDiffDialogState(path, staged, lines))
+            }
+        }
+    }
+
+    fun gitDismissDiff() {
+        _uiState.update { it.copy(activeGitDiff = null) }
+    }
+
+    fun gitCheckoutBranch(branchName: String, createNew: Boolean) {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            val res = gitManager.checkoutBranch(root, branchName, createNew)
+            _uiState.update {
+                it.copy(
+                    gitLastOutput = res.combinedOutput,
+                    statusMessage = if (res.success) "Switched to $branchName" else "Checkout failed"
+                )
+            }
+            refreshFileTree()
+            refreshGit()
+        }
+    }
+
+    fun gitPull() {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Pulling from remote...") }
+            val res = gitManager.pull(root)
+            _uiState.update {
+                it.copy(
+                    gitLastOutput = res.combinedOutput,
+                    statusMessage = if (res.success) "Git pull succeeded" else "Git pull failed"
+                )
+            }
+            refreshFileTree()
+            refreshGit()
+        }
+    }
+
+    fun gitPush() {
+        val root = _uiState.value.projectRoot ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Pushing to remote...") }
+            val res = gitManager.push(root)
+            _uiState.update {
+                it.copy(
+                    gitLastOutput = res.combinedOutput,
+                    statusMessage = if (res.success) "Git push succeeded" else "Git push failed"
+                )
+            }
+            refreshGit()
+        }
+    }
+
+    fun saveGitCredentials(creds: GitHttpsCredentials) {
+        viewModelScope.launch {
+            gitManager.credentialStore.saveHttpsCredentials(creds)
+            _uiState.update {
+                it.copy(
+                    savedGitCreds = creds,
+                    statusMessage = "Saved encrypted Git credentials"
+                )
+            }
+        }
+    }
+
+    fun generateSshKey() {
+        viewModelScope.launch {
+            val res = gitManager.generateSshKey()
+            val pub = gitManager.credentialStore.readSshPublicKey()
+            _uiState.update {
+                it.copy(
+                    sshPublicKey = pub,
+                    gitLastOutput = res.combinedOutput.ifBlank { "Generated Ed25519 SSH key" },
+                    statusMessage = if (res.success) "Generated SSH key" else "SSH key generation failed"
+                )
+            }
+        }
+    }
+
+    fun importSshKey(privateKeyPem: String, publicKey: String) {
+        viewModelScope.launch {
+            gitManager.credentialStore.importSshPrivateKey(privateKeyPem, publicKey)
+            val pub = gitManager.credentialStore.readSshPublicKey()
+            _uiState.update {
+                it.copy(
+                    sshPublicKey = pub,
+                    statusMessage = "Imported SSH private key"
+                )
+            }
+        }
+    }
+
+    // --- Terminal & Bottom Dock ---
+
+    fun toggleBottomDock() {
+        _uiState.update { it.copy(bottomDockVisible = !it.bottomDockVisible) }
+    }
+
+    fun selectBottomTab(tab: BottomDockTab) {
+        _uiState.update { it.copy(bottomDockVisible = true, activeBottomTab = tab) }
+    }
+
+    fun selectTerminalTab(tab: TerminalTabKind) {
+        _uiState.update { it.copy(activeTerminalTab = tab) }
+    }
+
+    fun startInteractiveShell() {
+        val cwd = _uiState.value.projectRoot ?: toolchainManager.paths.homeDir
+        IdeRuntimeService.start(appContext, "Interactive shell active")
+        terminalManager.startInteractiveShell(cwd)
+    }
+
+    fun sendTerminalInput(tab: TerminalTabKind, text: String) {
+        terminalManager.sendInput(tab, text)
+    }
+
+    fun sendTerminalInterrupt(tab: TerminalTabKind) {
+        terminalManager.sendInterrupt(tab)
+    }
+
+    fun killTerminal(tab: TerminalTabKind) {
+        terminalManager.killSession(tab)
+    }
+
+    fun clearTerminal(tab: TerminalTabKind) {
+        terminalManager.clearOutput(tab)
+    }
+
+    // --- Toolchain & Curated Packages ---
+
+    fun refreshToolchainManifest() {
+        viewModelScope.launch {
+            val url = settings.value.manifestUrl
+            _uiState.update { it.copy(manifestError = null) }
+            toolchainManager.fetchManifest(url)
+                .onSuccess { manifest ->
+                    _uiState.update {
+                        it.copy(
+                            manifestPackages = manifest.packages,
+                            packageCatalog = CuratedPackageCatalog.mergeWithRemoteManifest(manifest.packages),
+                            manifestError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            manifestError = "Manifest unavailable (${err.message}). You can import an offline .tar.zst/.tar.xz package."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun installToolchainPackage(spec: ToolchainPackageSpec) {
+        viewModelScope.launch {
+            IdeRuntimeService.start(appContext, "Installing ${spec.name}...")
+            toolchainManager.installPackage(spec)
+                .onSuccess { status ->
+                    _uiState.update {
+                        it.copy(
+                            toolchainStatus = status,
+                            statusMessage = "Installed ${spec.name}"
+                        )
+                    }
+                    refreshGit()
+                }
+        }
+    }
+
+    fun importOfflineToolchainArchive(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            IdeRuntimeService.start(appContext, "Importing offline toolchain...")
+            toolchainManager.installOfflineArchive(uri, displayName)
+                .onSuccess { status ->
+                    _uiState.update {
+                        it.copy(
+                            toolchainStatus = status,
+                            statusMessage = "Toolchain imported successfully"
+                        )
+                    }
+                    refreshGit()
+                }
+        }
+    }
+
+    fun updateEditorTheme(theme: EditorThemeId) {
+        viewModelScope.launch { preferences.updateEditorTheme(theme) }
+    }
+
+    fun updateFontSize(sizeSp: Float) {
+        viewModelScope.launch { preferences.updateFontSize(sizeSp) }
+    }
+
+    fun updateWordWrap(enabled: Boolean) {
+        viewModelScope.launch { preferences.updateWordWrap(enabled) }
+    }
+}
