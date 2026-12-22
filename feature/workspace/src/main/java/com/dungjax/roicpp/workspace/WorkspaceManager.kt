@@ -23,6 +23,7 @@ data class FileNode(
 
 enum class ProjectTemplate(val displayName: String, val description: String) {
     SINGLE_FILE("Single C++20 File", "Minimal main.cpp compiled directly with clang++"),
+    GRAPHICS_2D("Graphics 2D Window", "Interactive 60 FPS canvas & touch demo via <roicpp/gfx.hpp>"),
     COMPETITIVE("Competitive Programming", "Fast I/O C++20 template with .roicpp/tests/ layout"),
     CMAKE_APP("CMake Application", "Multi-file CMake + Ninja project with src/ and include/"),
     CMAKE_LIB_CATCH2("CMake Library + Tests", "Reusable static library with app and test executables")
@@ -266,6 +267,72 @@ class WorkspaceManager @Inject constructor(
                     RoiCppProjectConfig(
                         name = sanitized,
                         buildSystem = BuildSystemKind.CMAKE,
+                        cppStandard = "c++20",
+                        activeTarget = "app"
+                    )
+                )
+            }
+
+            ProjectTemplate.GRAPHICS_2D -> {
+                File(projectDir, "main.cpp").writeText(
+                    """
+                    #include <roicpp/gfx.hpp>
+                    #include <cmath>
+
+                    int main() {
+                        roicpp::gfx::Window win;
+                        float bx = win.width() * 0.5f;
+                        float by = win.height() * 0.5f;
+                        float vx = 5.0f;
+                        float vy = 6.0f;
+                        float touchX = bx;
+                        float touchY = by;
+                        bool touching = false;
+
+                        while (!win.shouldClose()) {
+                            for (const auto& ev : win.pollEvents()) {
+                                if (ev.type == roicpp::gfx::EventType::TouchDown ||
+                                    ev.type == roicpp::gfx::EventType::TouchMove) {
+                                    touchX = ev.x;
+                                    touchY = ev.y;
+                                    touching = true;
+                                } else if (ev.type == roicpp::gfx::EventType::TouchUp) {
+                                    touching = false;
+                                }
+                            }
+
+                            if (touching) {
+                                bx += (touchX - bx) * 0.18f;
+                                by += (touchY - by) * 0.18f;
+                            } else {
+                                bx += vx;
+                                by += vy;
+                                if (bx < 50 || bx > win.width() - 50) vx = -vx;
+                                if (by < 50 || by > win.height() - 50) vy = -vy;
+                            }
+
+                            win.clear(18, 22, 30);
+                            win.fillRect(24, 96, win.width() - 48, 4, {97, 175, 239, 255});
+                            win.fillCircle(static_cast<int>(bx), static_cast<int>(by), 50, {97, 175, 239, 255});
+                            win.fillCircle(static_cast<int>(bx), static_cast<int>(by), 26, {152, 195, 121, 255});
+                            if (touching) {
+                                win.drawLine(
+                                    static_cast<int>(bx), static_cast<int>(by),
+                                    static_cast<int>(touchX), static_cast<int>(touchY),
+                                    {229, 192, 123, 255}
+                                );
+                            }
+                            win.present();
+                        }
+                        return 0;
+                    }
+                    """.trimIndent() + "\n"
+                )
+                ProjectConfigStore.save(
+                    projectDir,
+                    RoiCppProjectConfig(
+                        name = sanitized,
+                        buildSystem = BuildSystemKind.SINGLE_FILE,
                         cppStandard = "c++20",
                         activeTarget = "app"
                     )

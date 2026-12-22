@@ -51,6 +51,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dungjax.roicpp.core.ui.CopyIconButton
+import com.dungjax.roicpp.core.ui.SelectableSection
 
 data class GitDiffDialogState(
     val filePath: String,
@@ -219,15 +221,24 @@ fun GitPanel(
             }
 
             if (!lastOutput.isNullOrBlank()) {
-                Text(
-                    text = lastOutput,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SelectableSection(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = lastOutput,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    CopyIconButton(text = lastOutput, contentDescription = "Copy Git output", iconSize = 14.dp)
+                }
             }
 
             HorizontalDivider()
@@ -422,41 +433,43 @@ private fun VisualDiffDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .background(Color(0xFF12151B))
-                    .verticalScroll(rememberScrollState())
-                    .horizontalScroll(rememberScrollState())
-                    .padding(6.dp)
-            ) {
-                if (diff.lines.isEmpty()) {
-                    Text(
-                        text = "No textual diff available.",
-                        color = Color(0xFFABB2BF),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
-                    )
-                } else {
-                    diff.lines.forEach { line ->
-                        val (bg, fg) = when (line.kind) {
-                            DiffLineKind.ADDED -> Color(0x332EA043) to Color(0xFF98C379)
-                            DiffLineKind.REMOVED -> Color(0x33F85149) to Color(0xFFE06C75)
-                            DiffLineKind.HUNK -> Color(0x2261AFEF) to Color(0xFF61AFEF)
-                            DiffLineKind.HEADER -> Color.Transparent to Color(0xFFE5C07B)
-                            DiffLineKind.CONTEXT -> Color.Transparent to Color(0xFFDCDFE4)
-                        }
+            SelectableSection {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .background(Color(0xFF12151B))
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(6.dp)
+                ) {
+                    if (diff.lines.isEmpty()) {
                         Text(
-                            text = line.text,
-                            color = fg,
+                            text = "No textual diff available.",
+                            color = Color(0xFFABB2BF),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(bg)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                            fontSize = 12.sp
                         )
+                    } else {
+                        diff.lines.forEach { line ->
+                            val (bg, fg) = when (line.kind) {
+                                DiffLineKind.ADDED -> Color(0x332EA043) to Color(0xFF98C379)
+                                DiffLineKind.REMOVED -> Color(0x33F85149) to Color(0xFFE06C75)
+                                DiffLineKind.HUNK -> Color(0x2261AFEF) to Color(0xFF61AFEF)
+                                DiffLineKind.HEADER -> Color.Transparent to Color(0xFFE5C07B)
+                                DiffLineKind.CONTEXT -> Color.Transparent to Color(0xFFDCDFE4)
+                            }
+                            Text(
+                                text = line.text,
+                                color = fg,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(bg)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }

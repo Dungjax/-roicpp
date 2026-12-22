@@ -35,8 +35,10 @@ import com.dungjax.roicpp.testrunner.TestCaseItem
 import com.dungjax.roicpp.testrunner.TestCaseRepository
 import com.dungjax.roicpp.testrunner.TestCaseResult
 import com.dungjax.roicpp.testrunner.TestJudgeEngine
+import com.dungjax.roicpp.GraphicsRunnerActivity
 import com.dungjax.roicpp.toolchain.CuratedPackageCatalog
 import com.dungjax.roicpp.toolchain.CuratedPackageItem
+import com.dungjax.roicpp.toolchain.TermuxPackageEntry
 import com.dungjax.roicpp.toolchain.ToolchainInstallState
 import com.dungjax.roicpp.toolchain.ToolchainManager
 import com.dungjax.roicpp.toolchain.ToolchainPackageSpec
@@ -175,6 +177,9 @@ class IdeViewModel @Inject constructor(
 
     val toolchainInstallState: StateFlow<ToolchainInstallState> =
         toolchainManager.installState
+
+    val termuxIndex: StateFlow<Map<String, TermuxPackageEntry>> =
+        toolchainManager.termuxIndex
 
     val lspServerState: StateFlow<LspServerState> = lspClient.serverState
 
@@ -679,12 +684,29 @@ class IdeViewModel @Inject constructor(
 
             val outputBinary = result.outputBinary
             if (result.success && runAfterBuild && outputBinary != null) {
-                terminalManager.runBinary(
-                    binary = outputBinary,
-                    workingDir = projectRoot,
-                    args = config.runArgs,
-                    extraEnv = config.env
-                )
+                val activeText = _uiState.value.activeTab?.content.orEmpty()
+                val isGfxApp = activeText.contains("roicpp/gfx.hpp") ||
+                    runCatching {
+                        File(projectRoot, "main.cpp").takeIf { it.isFile }?.readText()?.contains("roicpp/gfx.hpp") == true
+                    }.getOrDefault(false)
+
+                if (isGfxApp) {
+                    val intent = GraphicsRunnerActivity.createIntent(
+                        context = appContext,
+                        binaryPath = outputBinary.absolutePath,
+                        workingDir = projectRoot.absolutePath,
+                        prefixDir = toolchainManager.paths.prefixDir.absolutePath,
+                        title = projectRoot.name
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appContext.startActivity(intent)
+                } else {
+                    terminalManager.runBinary(
+                        binary = outputBinary,
+                        workingDir = projectRoot,
+                        args = config.runArgs,
+                        extraEnv = config.env
+                    )
+                }
             }
         }
     }
@@ -1256,6 +1278,63 @@ class IdeViewModel @Inject constructor(
                     }
                 }
         }
+    }
+
+    fun refreshTermuxIndex(forceRefresh: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Loading Termux ARM64 package index...") }
+            toolchainManager.refreshTermuxIndex(forceRefresh)
+                .onSuccess { count ->
+                    _uiState.update { it.copy(statusMessage = "Loaded $count Termux ARM64 packages") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(statusMessage = "Termux index error: ${err.message}") }
+                }
+        }
+    }
+
+    fun installTermuxPackage(packageName: String) {
+        viewModelScope.launch {
+            IdeRuntimeService.start(appContext, "Installing $packageName...")
+            toolchainManager.installTermuxPackage(packageName)
+                .onSuccess { status ->
+                    _uiState.update {
+                        it.copy(
+                            toolchainStatus = status,
+                            statusMessage = "Installed $packageName"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun installLibraryFromUrl(rawUrl: String) {
+        viewModelScope.launch {
+            IdeRuntimeService.start(appContext, "Downloading library...")
+            toolchainManager.installFromUrlOrGitHub(rawUrl)
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            toolchainStatus = toolchainManager.inspectStatus(),
+                            statusMessage = "Extracted ${res.libraryName} (${res.kind.name})"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun runShellCommand(command: String) {
+        val cwd = _uiState.value.projectRoot ?: toolchainManager.paths.homeDir
+        _uiState.update {
+            it.copy(
+                bottomDockVisible = true,
+                activeBottomTab = BottomDockTab.TERMINAL,
+                activeTerminalTab = TerminalTabKind.SHELL
+            )
+        }
+        IdeRuntimeService.start(appContext, "Running command in Shell...")
+        terminalManager.startInteractiveShell(cwd)
+        terminalManager.sendInput(TerminalTabKind.SHELL, command + "\n")
     }
 
     fun importOfflineToolchainArchive(uri: Uri, displayName: String) {

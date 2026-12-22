@@ -25,6 +25,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".GraphicsRunnerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.RoiCpp" />
+
         <service
             android:name=".service.IdeRuntimeService"
             android:exported="false"

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dungjax.roicpp.core.ui.CopyIconButton
 
 @Composable
 fun TerminalPanel(
@@ -117,6 +118,12 @@ fun TerminalPanel(
                     Icon(Icons.Default.Stop, contentDescription = "Kill Process", tint = Color(0xFFE06C75))
                 }
             }
+            CopyIconButton(
+                text = current.output,
+                contentDescription = "Copy Terminal Output",
+                tint = Color(0xFFABB2BF),
+                iconSize = 18.dp
+            )
             IconButton(onClick = { onClear(activeTab) }) {
                 Icon(Icons.Default.ClearAll, contentDescription = "Clear Terminal", tint = Color(0xFFABB2BF))
             }

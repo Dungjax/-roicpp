@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dungjax.roicpp.core.ui.SelectableSection
 import java.util.Locale
 
 @Composable
@@ -559,13 +560,14 @@ private fun TestResultDetailDialog(
             }
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(360.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            SelectableSection {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 Text(
                     text = "Wall: ${result.wallTimeMs} ms | CPU: ${result.cpuTimeMs} ms | Peak RSS: ${formatMemory(result.peakRssKb)} | exit=${result.exitCode}" +
                         if (result.termSignal != 0) " | sig=${result.termSignal}" else "",
@@ -638,6 +640,7 @@ private fun TestResultDetailDialog(
                             fontSize = 11.5.sp
                         )
                     }
+                }
                 }
             }
         },

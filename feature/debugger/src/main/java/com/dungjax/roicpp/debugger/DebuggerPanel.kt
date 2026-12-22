@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dungjax.roicpp.core.ui.SelectableSection
 import com.dungjax.roicpp.testrunner.TestCaseItem
 import java.io.File
 
@@ -602,12 +603,14 @@ private fun DebugConsoleView(
                     "console" -> Color(0xFFE5C07B)
                     else -> Color(0xFFDCDFE4)
                 }
-                Text(
-                    text = line.text,
-                    color = color,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp
-                )
+                SelectableSection {
+                    Text(
+                        text = line.text,
+                        color = color,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
         }
         HorizontalDivider(color = Color(0xFF282C34))

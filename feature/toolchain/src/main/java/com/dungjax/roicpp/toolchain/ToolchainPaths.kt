@@ -17,6 +17,7 @@ class ToolchainPaths @Inject constructor(
     val binDir: File get() = File(prefixDir, "bin")
     val libDir: File get() = File(prefixDir, "lib")
     val localDir: File get() = File(prefixDir, "local")
+    val localSrcDir: File get() = File(localDir, "src")
     val includeDir: File get() = File(prefixDir, "include")
     val sysrootDir: File get() = File(prefixDir, "sysroot")
 
@@ -51,11 +52,29 @@ class ToolchainPaths @Inject constructor(
             binDir,
             libDir,
             localDir,
+            localSrcDir,
             homeDir,
             projectsDir,
             buildsCacheDir,
             tmpDir
         ).forEach { it.mkdirs() }
+        ensureGfxHeader()
+    }
+
+    /**
+     * Installs the zero-dependency header-only <roicpp/gfx.hpp> SDK under $PREFIX/include/roicpp/
+     * so C++ programs can render 2D graphics and receive touch input inside GraphicsRunnerActivity.
+     */
+    fun ensureGfxHeader() {
+        val headerFile = File(includeDir, "roicpp/gfx.hpp")
+        runCatching {
+            val content = RoiCppGfxSdk.HEADER_CPP17
+            if (!headerFile.isFile || headerFile.readText() != content) {
+                headerFile.parentFile?.mkdirs()
+                headerFile.writeText(content)
+                headerFile.setReadable(true, false)
+            }
+        }
     }
 
     fun buildEnvironment(extraEnv: Map<String, String> = emptyMap()): Map<String, String> {

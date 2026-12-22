@@ -33,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.dungjax.roicpp.core.ui.CopyIconButton
+import com.dungjax.roicpp.core.ui.SelectableSection
 
 @Composable
 fun ToolchainManagerDialog(
@@ -62,23 +64,39 @@ fun ToolchainManagerDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "PREFIX: ${status.prefixPath}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SelectableSection(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "PREFIX: ${status.prefixPath}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    CopyIconButton(text = status.prefixPath, contentDescription = "Copy PREFIX")
+                }
 
                 ToolchainToolChecklist(status)
 
                 InstallStateBanner(installState)
 
                 if (manifestError != null) {
-                    Text(
-                        text = manifestError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SelectableSection(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = manifestError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        CopyIconButton(text = manifestError, contentDescription = "Copy error")
+                    }
                 }
 
                 Row(
@@ -216,19 +234,35 @@ private fun InstallStateBanner(state: ToolchainInstallState) {
         }
 
         is ToolchainInstallState.Completed -> {
-            Text(
-                text = state.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SelectableSection(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                CopyIconButton(text = state.message, contentDescription = "Copy status")
+            }
         }
 
         is ToolchainInstallState.Failed -> {
-            Text(
-                text = state.errorMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SelectableSection(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                CopyIconButton(text = state.errorMessage, contentDescription = "Copy error")
+            }
         }
     }
 }
@@ -251,18 +285,20 @@ private fun PackageSpecCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = spec.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                if (spec.description.isNotBlank()) {
+            SelectableSection(modifier = Modifier.weight(1f)) {
+                Column {
                     Text(
-                        text = spec.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = spec.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
                     )
+                    if (spec.description.isNotBlank()) {
+                        Text(
+                            text = spec.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))

@@ -83,6 +83,8 @@ import com.dungjax.roicpp.build.CompilerDiagnostic
 import com.dungjax.roicpp.build.DiagnosticSeverity
 import com.dungjax.roicpp.core.data.EditorThemeId
 import com.dungjax.roicpp.core.data.IdeSettings
+import com.dungjax.roicpp.core.ui.CopyIconButton
+import com.dungjax.roicpp.core.ui.SelectableSection
 import com.dungjax.roicpp.debugger.DebuggerPanel
 import com.dungjax.roicpp.editor.CppCodeEditor
 import com.dungjax.roicpp.editor.CppEditorController
@@ -113,6 +115,7 @@ fun IdeScreen(
     val installedPackageIds by viewModel.installedPackageIds.collectAsStateWithLifecycle()
     val terminalSessions by viewModel.terminalSessions.collectAsStateWithLifecycle()
     val installState by viewModel.toolchainInstallState.collectAsStateWithLifecycle()
+    val termuxIndex by viewModel.termuxIndex.collectAsStateWithLifecycle()
     val lspServerState by viewModel.lspServerState.collectAsStateWithLifecycle()
     val lspDiagnosticsByFile by viewModel.lspDiagnosticsByFile.collectAsStateWithLifecycle()
     val debugState by viewModel.debugSessionState.collectAsStateWithLifecycle()
@@ -244,10 +247,15 @@ fun IdeScreen(
                     SidebarSection.PACKAGES -> {
                         PackageManagerPanel(
                             catalog = uiState.packageCatalog,
+                            termuxIndex = termuxIndex,
                             installedIds = installedPackageIds,
                             installState = installState,
                             onRefreshManifest = viewModel::refreshToolchainManifest,
+                            onRefreshTermuxIndex = { viewModel.refreshTermuxIndex(true) },
                             onInstallPackage = viewModel::installToolchainPackage,
+                            onInstallTermuxPackage = viewModel::installTermuxPackage,
+                            onInstallFromUrl = viewModel::installLibraryFromUrl,
+                            onRunShellCommand = viewModel::runShellCommand,
                             onImportOfflineArchive = { archivePicker.launch(arrayOf("*/*")) }
                         )
                     }
@@ -273,23 +281,25 @@ fun IdeScreen(
                         }
                     },
                     title = {
-                        Column(
-                            modifier = Modifier.clickable { showProjectSwitcherDialog = true }
-                        ) {
-                            Text(
-                                text = "${uiState.projectRoot?.name ?: "RoiCpp"} [${uiState.projectConfig.activeTarget}]",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = uiState.statusMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        SelectableSection {
+                            Column(
+                                modifier = Modifier.clickable { showProjectSwitcherDialog = true }
+                            ) {
+                                Text(
+                                    text = "${uiState.projectRoot?.name ?: "RoiCpp"} [${uiState.projectConfig.activeTarget}]",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = uiState.statusMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -425,10 +435,12 @@ fun IdeScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "Open or create a C++ file from Explorer",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    SelectableSection {
+                                        Text(
+                                            text = "Open or create a C++ file from Explorer",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
 
@@ -446,11 +458,17 @@ fun IdeScreen(
                                         modifier = Modifier.padding(10.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
-                                        Text(
+                                        SelectableSection(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = hoverDocs,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        CopyIconButton(
                                             text = hoverDocs,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.weight(1f)
+                                            contentDescription = "Copy Hover Info",
+                                            iconSize = 16.dp
                                         )
                                         IconButton(
                                             onClick = viewModel::dismissHover,
@@ -895,16 +913,31 @@ private fun BuildOutputView(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xFF12151B))
-            .verticalScroll(rememberScrollState())
-            .padding(10.dp)
     ) {
-        Text(
-            text = buildLog.ifBlank { "No build output yet. Tap Build or Run to compile." },
-            color = Color(0xFFDCDFE4),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            lineHeight = 16.sp
-        )
+        SelectableSection(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 40.dp)
+        ) {
+            Text(
+                text = buildLog.ifBlank { "No build output yet. Tap Build or Run to compile." },
+                color = Color(0xFFDCDFE4),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        if (buildLog.isNotBlank()) {
+            CopyIconButton(
+                text = buildLog,
+                contentDescription = "Copy Build Log",
+                tint = Color(0xFFABB2BF),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            )
+        }
     }
 }
 
@@ -919,17 +952,20 @@ private fun ProblemsListView(
             modifier = modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "No compiler diagnostics.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            SelectableSection {
+                Text(
+                    text = "No compiler diagnostics.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
         return
     }
 
     LazyColumn(modifier = modifier.fillMaxWidth()) {
         items(diagnostics) { diag ->
+            val location = "${diag.filePath.substringAfterLast('/')}:${diag.line}:${diag.column}"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -944,19 +980,26 @@ private fun ProblemsListView(
                 }
                 Icon(icon, contentDescription = diag.severity.name, tint = tint, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = diag.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "${diag.filePath.substringAfterLast('/')}:${diag.line}:${diag.column}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                SelectableSection(modifier = Modifier.weight(1f)) {
+                    Column {
+                        Text(
+                            text = diag.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = location,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
+                CopyIconButton(
+                    text = "$location: ${diag.message}",
+                    contentDescription = "Copy diagnostic",
+                    iconSize = 15.dp
+                )
             }
             HorizontalDivider()
         }
@@ -1090,13 +1133,15 @@ private fun NewProjectDialog(
                             selected = selectedTemplate == template,
                             onClick = { selectedTemplate = template }
                         )
-                        Column {
-                            Text(template.displayName, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = template.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        SelectableSection {
+                            Column {
+                                Text(template.displayName, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = template.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
