@@ -89,6 +89,8 @@ import com.dungjax.roicpp.editor.SymbolInputBar
 import com.dungjax.roicpp.lsp.ClangFormatRunner
 import com.dungjax.roicpp.lsp.LspServerState
 import com.dungjax.roicpp.terminal.TerminalPanel
+import com.dungjax.roicpp.testrunner.JudgeSuiteSummary
+import com.dungjax.roicpp.testrunner.TestRunnerPanel
 import com.dungjax.roicpp.toolchain.PackageManagerPanel
 import com.dungjax.roicpp.toolchain.ToolchainManagerDialog
 import com.dungjax.roicpp.workspace.FileExplorerPanel
@@ -470,6 +472,7 @@ fun IdeScreen(
                                 BottomDockHeader(
                                     activeTab = uiState.activeBottomTab,
                                     problemsCount = mergedProblems.size,
+                                    judgeSummary = uiState.judgeSummary,
                                     lspState = lspServerState,
                                     onSelectTab = viewModel::selectBottomTab,
                                     onToggleLsp = viewModel::toggleLspEnabled,
@@ -503,6 +506,27 @@ fun IdeScreen(
                                         ProblemsListView(
                                             diagnostics = mergedProblems,
                                             onJump = viewModel::jumpToDiagnostic,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    BottomDockTab.JUDGE -> {
+                                        TestRunnerPanel(
+                                            targetName = uiState.projectConfig.activeTarget.ifBlank { "app" },
+                                            cases = uiState.testCases,
+                                            judgeConfig = uiState.judgeConfig,
+                                            results = uiState.judgeResults,
+                                            summary = uiState.judgeSummary,
+                                            isRunning = uiState.isJudging,
+                                            activeDetail = uiState.activeTestResultDetail,
+                                            onRunAll = viewModel::runAllTests,
+                                            onRunSingle = viewModel::runSingleTest,
+                                            onAddCase = viewModel::addTestCase,
+                                            onUpdateCase = viewModel::updateTestCase,
+                                            onDeleteCase = viewModel::deleteTestCase,
+                                            onSaveConfig = viewModel::saveJudgeConfig,
+                                            onShowDetail = viewModel::showTestResultDetail,
+                                            onDismissDetail = viewModel::dismissTestResultDetail,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -749,6 +773,7 @@ private fun EditorTabStrip(
 private fun BottomDockHeader(
     activeTab: BottomDockTab,
     problemsCount: Int,
+    judgeSummary: JudgeSuiteSummary?,
     lspState: LspServerState,
     onSelectTab: (BottomDockTab) -> Unit,
     onToggleLsp: () -> Unit,
@@ -770,10 +795,11 @@ private fun BottomDockHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BottomDockTab.entries.forEach { tab ->
-                val label = if (tab == BottomDockTab.PROBLEMS && problemsCount > 0) {
-                    "${tab.title} ($problemsCount)"
-                } else {
-                    tab.title
+                val label = when {
+                    tab == BottomDockTab.PROBLEMS && problemsCount > 0 -> "${tab.title} ($problemsCount)"
+                    tab == BottomDockTab.JUDGE && judgeSummary != null && judgeSummary.total > 0 ->
+                        "${tab.title} (${judgeSummary.passed}/${judgeSummary.total})"
+                    else -> tab.title
                 }
                 FilterChip(
                     selected = activeTab == tab,

@@ -22,6 +22,12 @@ import com.dungjax.roicpp.service.IdeRuntimeService
 import com.dungjax.roicpp.terminal.TerminalSessionManager
 import com.dungjax.roicpp.terminal.TerminalSessionState
 import com.dungjax.roicpp.terminal.TerminalTabKind
+import com.dungjax.roicpp.testrunner.JudgeConfig
+import com.dungjax.roicpp.testrunner.JudgeSuiteSummary
+import com.dungjax.roicpp.testrunner.TestCaseItem
+import com.dungjax.roicpp.testrunner.TestCaseRepository
+import com.dungjax.roicpp.testrunner.TestCaseResult
+import com.dungjax.roicpp.testrunner.TestJudgeEngine
 import com.dungjax.roicpp.toolchain.CuratedPackageCatalog
 import com.dungjax.roicpp.toolchain.CuratedPackageItem
 import com.dungjax.roicpp.toolchain.ToolchainInstallState
@@ -67,7 +73,8 @@ enum class SidebarSection(val title: String) {
 enum class BottomDockTab(val title: String) {
     TERMINAL("Terminal"),
     BUILD("Build Output"),
-    PROBLEMS("Problems")
+    PROBLEMS("Problems"),
+    JUDGE("Judge")
 }
 
 data class OpenEditorTab(
@@ -114,6 +121,12 @@ data class IdeUiState(
     val activeGitDiff: GitDiffDialogState? = null,
     val savedGitCreds: GitHttpsCredentials = GitHttpsCredentials(),
     val sshPublicKey: String? = null,
+    val testCases: List<TestCaseItem> = emptyList(),
+    val judgeConfig: JudgeConfig = JudgeConfig(),
+    val judgeResults: Map<String, TestCaseResult> = emptyMap(),
+    val judgeSummary: JudgeSuiteSummary? = null,
+    val isJudging: Boolean = false,
+    val activeTestResultDetail: TestCaseResult? = null,
     val statusMessage: String = "Ready"
 ) {
     val activeTab: OpenEditorTab?
@@ -130,6 +143,8 @@ class IdeViewModel @Inject constructor(
     private val gitManager: GitManager,
     private val lspClient: ClangdLspClient,
     private val clangFormatRunner: ClangFormatRunner,
+    private val testCaseRepository: TestCaseRepository,
+    private val testJudgeEngine: TestJudgeEngine,
     private val preferences: IdePreferencesRepository
 ) : ViewModel() {
 
@@ -248,6 +263,9 @@ class IdeViewModel @Inject constructor(
                     buildLog = "",
                     hoverText = null,
                     activeGitDiff = null,
+                    judgeResults = emptyMap(),
+                    judgeSummary = null,
+                    activeTestResultDetail = null,
                     statusMessage = "Opened ${projectDir.name}"
                 )
             }
@@ -256,6 +274,7 @@ class IdeViewModel @Inject constructor(
             if (entryFile != null && tabs.isNotEmpty()) {
                 lspClient.didOpen(entryFile, tabs.first().content)
             }
+            refreshTestCases()
             refreshGit()
         }
     }
@@ -284,6 +303,7 @@ class IdeViewModel @Inject constructor(
                     statusMessage = "Saved roicpp.json (target: ${config.activeTarget})"
                 )
             }
+            refreshTestCases()
             refreshFileTree()
         }
     }
@@ -818,6 +838,151 @@ class IdeViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    // --- Test Case Manager & Judge ---
+
+    fun refreshTestCases() {
+        val root = _uiState.value.projectRoot ?: return
+        val target = _uiState.value.projectConfig.activeTarget.ifBlank { "app" }
+        viewModelScope.launch {
+            val config = testCaseRepository.loadConfig(root, target)
+            val cases = testCaseRepository.loadCases(root, target)
+            _uiState.update {
+                it.copy(testCases = cases, judgeConfig = config)
+            }
+        }
+    }
+
+    fun addTestCase(name: String?, input: String, expectedOutput: String) {
+        val root = _uiState.value.projectRoot ?: return
+        val target = _uiState.value.projectConfig.activeTarget.ifBlank { "app" }
+        viewModelScope.launch {
+            val created = testCaseRepository.addCase(root, target, name, input, expectedOutput)
+            refreshTestCases()
+            refreshFileTree()
+            _uiState.update { it.copy(statusMessage = "Added test case #${created.name}") }
+        }
+    }
+
+    fun updateTestCase(item: TestCaseItem, input: String, expectedOutput: String) {
+        viewModelScope.launch {
+            testCaseRepository.updateCase(item, input, expectedOutput)
+            refreshTestCases()
+            _uiState.update { state ->
+                state.copy(
+                    judgeResults = state.judgeResults - item.id,
+                    statusMessage = "Updated test case #${item.name}"
+                )
+            }
+        }
+    }
+
+    fun deleteTestCase(item: TestCaseItem) {
+        viewModelScope.launch {
+            testCaseRepository.deleteCase(item)
+            refreshTestCases()
+            refreshFileTree()
+            _uiState.update { state ->
+                state.copy(
+                    judgeResults = state.judgeResults - item.id,
+                    statusMessage = "Deleted test case #${item.name}"
+                )
+            }
+        }
+    }
+
+    fun saveJudgeConfig(config: JudgeConfig) {
+        val root = _uiState.value.projectRoot ?: return
+        val target = _uiState.value.projectConfig.activeTarget.ifBlank { "app" }
+        viewModelScope.launch {
+            testCaseRepository.saveConfig(root, target, config)
+            _uiState.update {
+                it.copy(
+                    judgeConfig = config,
+                    statusMessage = "Saved judge config (${config.timeLimitMs}ms / ${config.memoryLimitMb}MB)"
+                )
+            }
+        }
+    }
+
+    fun runAllTests() {
+        runTestCases(_uiState.value.testCases)
+    }
+
+    fun runSingleTest(item: TestCaseItem) {
+        runTestCases(listOf(item))
+    }
+
+    private fun runTestCases(casesToRun: List<TestCaseItem>) {
+        val root = _uiState.value.projectRoot ?: return
+        if (_uiState.value.isJudging || casesToRun.isEmpty()) return
+
+        viewModelScope.launch {
+            saveDirtyTabsSuspend()
+            IdeRuntimeService.start(appContext, "Running ${casesToRun.size} test(s)...")
+            _uiState.update {
+                it.copy(
+                    isJudging = true,
+                    bottomDockVisible = true,
+                    activeBottomTab = BottomDockTab.JUDGE,
+                    statusMessage = "Judging ${casesToRun.size} test(s)..."
+                )
+            }
+
+            val projectConfig = ProjectConfigStore.load(root)
+            val outcome = testJudgeEngine.runSuite(
+                projectRoot = root,
+                activeSourceFile = _uiState.value.activeTab?.file,
+                config = projectConfig,
+                cases = casesToRun,
+                judgeConfig = _uiState.value.judgeConfig
+            ) { testId, partialResult ->
+                _uiState.update { state ->
+                    state.copy(judgeResults = state.judgeResults + (testId to partialResult))
+                }
+            }
+
+            val mergedResults = _uiState.value.judgeResults + outcome.results
+            val allCases = _uiState.value.testCases
+            val aggregateSummary = if (casesToRun.size == allCases.size) {
+                outcome.summary
+            } else {
+                val passedTotal = allCases.count { mergedResults[it.id]?.verdict == com.dungjax.roicpp.testrunner.JudgeVerdict.AC }
+                val maxWall = mergedResults.values.maxOfOrNull { it.wallTimeMs } ?: 0L
+                val maxCpu = mergedResults.values.maxOfOrNull { it.cpuTimeMs } ?: 0L
+                val maxRss = mergedResults.values.maxOfOrNull { it.peakRssKb } ?: 0L
+                JudgeSuiteSummary(
+                    total = allCases.size,
+                    passed = passedTotal,
+                    maxWallTimeMs = maxWall,
+                    maxCpuTimeMs = maxCpu,
+                    peakRssKb = maxRss,
+                    compileErrorLog = outcome.summary.compileErrorLog
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    isJudging = false,
+                    judgeResults = mergedResults,
+                    judgeSummary = aggregateSummary,
+                    statusMessage = if (outcome.summary.compileErrorLog != null) {
+                        "Judge failed: Compilation Error"
+                    } else {
+                        "Judge done: ${outcome.summary.passed}/${outcome.summary.total} AC (max ${outcome.summary.maxWallTimeMs} ms)"
+                    }
+                )
+            }
+        }
+    }
+
+    fun showTestResultDetail(result: TestCaseResult) {
+        _uiState.update { it.copy(activeTestResultDetail = result) }
+    }
+
+    fun dismissTestResultDetail() {
+        _uiState.update { it.copy(activeTestResultDetail = null) }
     }
 
     // --- Terminal & Bottom Dock ---

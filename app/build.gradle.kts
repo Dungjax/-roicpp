@@ -90,6 +90,7 @@ dependencies {
     implementation(project(":feature:build"))
     implementation(project(":feature:terminal"))
     implementation(project(":feature:lsp"))
+    implementation(project(":feature:testrunner"))
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
